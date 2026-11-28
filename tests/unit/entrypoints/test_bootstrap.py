@@ -1,0 +1,46 @@
+from typing import Any
+
+from pydantic import SecretStr
+
+from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
+from apply_pipeline.config import Settings
+from apply_pipeline.entrypoints.bootstrap import build_container, utc_now
+from apply_pipeline.services.judging import JudgingService
+
+
+def _settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "database_url": "postgresql+psycopg://user:password@127.0.0.1:5433/db",
+        "redis_url": "redis://127.0.0.1:6379/0",
+        "openai_api_key": SecretStr("sk-test"),
+        **overrides,
+    }
+    return Settings(_env_file=None, **values)
+
+
+async def test_container_is_wired_without_touching_the_network() -> None:
+    # Building must not connect: the engine connects lazily, the model calls nothing.
+    container = build_container(_settings())
+
+    try:
+        assert isinstance(container.judging, JudgingService)
+        assert container.engine.url.database == "db"
+    finally:
+        await container.aclose()
+
+
+async def test_every_call_gives_a_new_unit_of_work() -> None:
+    container = build_container(_settings())
+
+    try:
+        first = container.uow_factory()
+        second = container.uow_factory()
+
+        assert isinstance(first, SqlAlchemyUnitOfWork)
+        assert first is not second
+    finally:
+        await container.aclose()
+
+
+def test_clock_is_timezone_aware() -> None:
+    assert utc_now().utcoffset() is not None
