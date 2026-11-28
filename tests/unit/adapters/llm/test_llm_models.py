@@ -28,14 +28,14 @@ def test_openai_only_builds_primary_and_fallback() -> None:
     model = build_judge_model(_settings())
 
     assert isinstance(model, FallbackModel)
-    assert _model_names(model) == ["gpt-4.1-mini", "gpt-4o-mini"]
+    assert _model_names(model) == ["gpt-6-luna", "gpt-5.6-luna"]
 
 
 def test_anthropic_key_adds_third_model() -> None:
     model = build_judge_model(_settings(anthropic_api_key=SecretStr("sk-ant-test")))
 
     assert isinstance(model, FallbackModel)
-    assert _model_names(model) == ["gpt-4.1-mini", "gpt-4o-mini", "claude-haiku-4-5-20251001"]
+    assert _model_names(model) == ["gpt-6-luna", "gpt-5.6-luna", "claude-haiku-5-5"]
 
 
 def test_model_names_come_from_settings() -> None:
@@ -60,3 +60,17 @@ def test_empty_env_key_counts_as_missing(monkeypatch: pytest.MonkeyPatch) -> Non
     settings = Settings(_env_file=None)
 
     assert settings.anthropic_api_key is None
+
+
+def test_openai_models_run_with_reasoning_off() -> None:
+    # GPT-6 Luna rejects function tools and temperature on Chat Completions unless
+    # reasoning is off; a 400 there would silently push every call to the fallback.
+    model = build_judge_model(_settings(anthropic_api_key=SecretStr("sk-ant-test")))
+
+    assert isinstance(model, FallbackModel)
+    openai_models = model.models[:2]
+    assert [inner.settings for inner in openai_models] == [
+        {"openai_reasoning_effort": "none"},
+        {"openai_reasoning_effort": "none"},
+    ]
+    assert model.models[2].settings is None

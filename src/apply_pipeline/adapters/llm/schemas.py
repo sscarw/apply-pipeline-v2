@@ -5,7 +5,9 @@ from apply_pipeline.domain.profile import MAX_CRITERIA
 
 
 class CriterionAnswer(BaseModel):
-    criterion_id: str = Field(description="Criterion ID from square brackets, exactly as written.")
+    criterion_id: str = Field(
+        description="Criterion ID from the square brackets, without the brackets (python_core).",
+    )
     status: CriterionStatus = Field(description="Criterion status.")
     evidence: str | None = Field(
         default=None,

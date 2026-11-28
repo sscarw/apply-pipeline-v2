@@ -15,6 +15,11 @@ def normalize_for_search(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def normalize_criterion_id(raw: str) -> str:
+    # The profile lists criteria as "[python_core] text"; some models copy the brackets.
+    return raw.strip().strip("[]").strip()
+
+
 def check_answers(
     answers: Sequence[CriterionAnswer],
     *,
@@ -28,7 +33,7 @@ def check_answers(
     discarded = 0
 
     for answer in answers:
-        criterion_id = answer.criterion_id
+        criterion_id = normalize_criterion_id(answer.criterion_id)
 
         if criterion_id not in criterion_ids:
             discarded += 1

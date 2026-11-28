@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Protocol
+from types import TracebackType
+from typing import Protocol, Self
 from uuid import UUID
 
 from apply_pipeline.domain.judge import JudgeVerdict
@@ -191,4 +192,40 @@ class JudgeDecisionLog(Protocol):
 
         Decisions whose price is unknown are not included.
         """
+        ...
+
+
+class UnitOfWork(Protocol):
+    """One database transaction shared by every repository.
+
+    Use it as `async with uow:`. Nothing is saved unless `commit()` is called; leaving
+    the block rolls back whatever was not committed, also on errors. Repositories never
+    commit themselves, so the service that owns the unit of work decides what is atomic.
+    """
+
+    vacancies: VacancyRepository
+    users: UserRepository
+    profiles: ProfileRepository
+    matches: MatchRepository
+    decisions: JudgeDecisionLog
+
+    async def __aenter__(self) -> Self:
+        """Open a transaction and create the repositories on top of it."""
+        ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Roll back anything not committed and release the connection, always."""
+        ...
+
+    async def commit(self) -> None:
+        """Make the changes made so far permanent."""
+        ...
+
+    async def rollback(self) -> None:
+        """Discard the changes made since the last commit."""
         ...

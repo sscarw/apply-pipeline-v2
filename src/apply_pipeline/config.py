@@ -11,10 +11,10 @@ class Settings(BaseSettings):
     database_url: PostgresDsn
     redis_url: RedisDsn
     openai_api_key: SecretStr | None = None
-    openai_model: str = "gpt-4.1-mini"
-    openai_fallback_model: str = "gpt-4o-mini"
+    openai_model: str = "gpt-6-luna"
+    openai_fallback_model: str = "gpt-5.6-luna"
     anthropic_api_key: SecretStr | None = None
-    anthropic_model: str = "claude-haiku-4-5-20251001"
+    anthropic_model: str = "claude-haiku-5-5"
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -135,3 +135,26 @@ def test_order_follows_the_model() -> None:
     )
 
     assert [result.criterion_id for result in results] == ["crypto", "python"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["[python]", " [python] ", "python "],
+    ids=["brackets", "spaced", "trailing"],
+)
+def test_criterion_id_copied_with_brackets_is_accepted(raw: str) -> None:
+    # The profile lists criteria as "[id] text"; GPT-5.6 Luna copies the brackets.
+    results, discarded = _check(_answer(raw, MET, "Junior Python розробника"))
+
+    assert results == (CriterionResult("python", MET, "Junior Python розробника"),)
+    assert discarded == 0
+
+
+def test_bracketed_duplicate_is_still_a_duplicate() -> None:
+    results, discarded = _check(
+        _answer("python", MET, "Junior Python розробника"),
+        _answer("[python]", NOT_MET, "Робота лише з офісу"),
+    )
+
+    assert [result.status for result in results] == [MET]
+    assert discarded == 1
