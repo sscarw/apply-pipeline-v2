@@ -1,3 +1,4 @@
+import gzip
 import io
 from collections.abc import Callable
 
@@ -206,3 +207,62 @@ async def test_download_failures(response: httpx.Response, error: type[Exception
         await _polite(lambda request: response, FakeTime()).download(
             "https://data.gov.ua/f.xml", io.BytesIO(), max_bytes=100
         )
+
+
+async def test_limited_get_returns_the_whole_small_page() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/html; charset=utf-8"}, text="Вакансія"
+        )
+
+    response = await _polite(handler, FakeTime()).get("https://jobs.example.com/1", max_bytes=100)
+
+    assert response.text == "Вакансія"
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert response.url == "https://jobs.example.com/1"
+
+
+async def test_limited_get_over_the_limit_fails_without_retry() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text="x" * 50)
+
+    with pytest.raises(SourceFetchError, match="larger than 10 bytes"):
+        await _polite(handler, FakeTime()).get("https://jobs.example.com/1", max_bytes=10)
+
+    assert len(calls) == 1
+
+
+async def test_limit_counts_the_unpacked_page() -> None:
+    packed = gzip.compress(b"a" * 1000)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, content=packed)
+
+    assert len(packed) < 100
+    with pytest.raises(SourceFetchError, match="larger than 100 bytes"):
+        await _polite(handler, FakeTime()).get("https://jobs.example.com/1", max_bytes=100)
+
+
+async def test_limited_get_unpacks_once() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        packed = gzip.compress("Вакансія".encode())
+        headers = {"content-encoding": "gzip", "content-type": "text/html; charset=utf-8"}
+        return httpx.Response(200, headers=headers, content=packed)
+
+    response = await _polite(handler, FakeTime()).get("https://jobs.example.com/1", max_bytes=100)
+
+    assert response.text == "Вакансія"
+    assert "content-encoding" not in response.headers
+
+
+async def test_limited_get_keeps_refusals_and_redirects() -> None:
+    redirect = _status(301, location="https://jobs.example.com/2")
+
+    response = await _polite(redirect, FakeTime()).get("https://jobs.example.com/1", max_bytes=100)
+
+    assert response.is_redirect
+    with pytest.raises(SourceBlockedError):
+        await _polite(_status(403), FakeTime()).get("https://jobs.example.com/1", max_bytes=100)

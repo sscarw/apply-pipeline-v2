@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     dcz_keywords: list[str] = ["програміст", "розробник", "тестувальник", "python", "data"]
     dcz_max_age_days: int = 7
     dcz_max_bytes: int = 300_000_000
+    # A vacancy link a user adds: the page size cap and how many redirects to follow.
+    link_max_bytes: int = 3_000_000
+    link_max_redirects: int = 3
 
     model_config = SettingsConfigDict(
         env_file=".env",

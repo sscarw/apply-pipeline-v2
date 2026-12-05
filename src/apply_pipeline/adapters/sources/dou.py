@@ -12,12 +12,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from xml.etree.ElementTree import Element, ParseError
+from zoneinfo import ZoneInfo
 
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
 from apply_pipeline.adapters.sources.http import PoliteHttp, SourceBlockedError, SourceFetchError
-from apply_pipeline.adapters.sources.text import html_to_text
+from apply_pipeline.adapters.sources.text import html_to_text, inner_html_by_attribute
 from apply_pipeline.domain.errors import InvalidVacancyError
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.sources import SourceBatch
@@ -114,6 +115,88 @@ def _published_at(value: str | None) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return moment if moment.tzinfo else None
+
+
+# A vacancy page, for links a user adds by hand. It has no JSON-LD, so it is read from
+# its HTML: <h1 class="g-h2">, the company link, the date in Ukrainian words
+# ("2 грудня 2026"), the place and salary lines and the description section.
+PAGE_TITLE = re.compile(r'<h1 class="g-h2">(.*?)</h1>', re.DOTALL)
+PAGE_COMPANY = re.compile(r'<div class="l-n">\s*<a [^>]*>(.*?)</a>', re.DOTALL)
+PAGE_DATE = re.compile(r'<div class="date">\s*(\d{1,2}) (\w+) (\d{4})')
+PAGE_PLACE = re.compile(r'<span class="place[^"]*">(.*?)</span>', re.DOTALL)
+PAGE_SALARY = re.compile(r'<span class="salary">(.*?)</span>', re.DOTALL)
+UKRAINIAN_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "січня",
+            "лютого",
+            "березня",
+            "квітня",
+            "травня",
+            "червня",
+            "липня",
+            "серпня",
+            "вересня",
+            "жовтня",
+            "листопада",
+            "грудня",
+        ),
+        start=1,
+    )
+}
+DOU_TIMEZONE = ZoneInfo("Europe/Kyiv")
+
+
+def parse_dou_vacancy_page(page: str, url: str) -> Vacancy | None:
+    """Build the vacancy from its page; None when the link or a required part is wrong."""
+    match = VACANCY_URL.match(url)
+    title = _page_text(PAGE_TITLE, page)
+    company = _page_text(PAGE_COMPANY, page)
+    published_at = _page_date(page)
+    description_html = inner_html_by_attribute(page, "class", "b-typo vacancy-section")
+    if match is None or not title or not company or published_at is None:
+        return None
+    if description_html is None:
+        return None
+    canonical_url, _company_slug, external_id = match.groups()
+
+    try:
+        return Vacancy(
+            source=Source.DOU,
+            external_id=external_id,
+            url=canonical_url,
+            title=title,
+            company=company,
+            description=html_to_text(description_html).removesuffix(REPLY_LINK).rstrip(),
+            published_at=published_at,
+            location=_page_text(PAGE_PLACE, page),
+            salary_text=_page_text(PAGE_SALARY, page),
+        )
+    except InvalidVacancyError:
+        return None
+
+
+def _page_text(pattern: re.Pattern[str], page: str) -> str | None:
+    match = pattern.search(page)
+    if match is None:
+        return None
+    text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", match.group(1))).split())
+    return text or None
+
+
+def _page_date(page: str) -> datetime | None:
+    match = PAGE_DATE.search(page)
+    if match is None:
+        return None
+    day, month_name, year = match.groups()
+    month = UKRAINIAN_MONTHS.get(month_name.lower())
+    if month is None:
+        return None
+    try:
+        return datetime(int(year), month, int(day), tzinfo=DOU_TIMEZONE)
+    except ValueError:
+        return None
 
 
 class DouSource:

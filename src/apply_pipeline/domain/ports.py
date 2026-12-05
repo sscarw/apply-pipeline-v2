@@ -8,7 +8,7 @@ from apply_pipeline.domain.judge import JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.sources import SourceBatch
+from apply_pipeline.domain.sources import LinkResult, SourceBatch
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
@@ -60,6 +60,18 @@ class VacancySource(Protocol):
 
     async def fetch(self) -> SourceBatch:
         """Collect the current vacancies, without duplicates inside the batch."""
+        ...
+
+
+class VacancyLinkReader(Protocol):
+    """Reads one vacancy from a link a user added by hand.
+
+    Never raises for network or parsing problems: they come back as the result's
+    problem, so the user can be told what happened and offered to paste the text.
+    """
+
+    async def read(self, url: str) -> LinkResult:
+        """Fetch the page behind `url` and build the vacancy from it."""
         ...
 
 

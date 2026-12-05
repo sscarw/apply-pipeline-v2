@@ -18,11 +18,12 @@ from apply_pipeline.adapters.sources.djinni import DjinniSource
 from apply_pipeline.adapters.sources.dou import DouSource
 from apply_pipeline.adapters.sources.happymonday import HappyMondaySource
 from apply_pipeline.adapters.sources.http import PoliteHttp, build_http_client
+from apply_pipeline.adapters.sources.link import LinkReader
 from apply_pipeline.adapters.sources.remoteok import RemoteOkSource
 from apply_pipeline.adapters.sources.robota import RobotaUaSource
 from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
-from apply_pipeline.domain.ports import UnitOfWork, VacancySource
+from apply_pipeline.domain.ports import UnitOfWork, VacancyLinkReader, VacancySource
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.services.judging import JudgingService
 
@@ -38,6 +39,7 @@ class Container:
     judging: JudgingService
     http_client: httpx.AsyncClient
     sources: tuple[VacancySource, ...]
+    link_reader: VacancyLinkReader
 
     async def aclose(self) -> None:
         """Close pooled connections and the HTTP client; call once when the process is done."""
@@ -102,6 +104,13 @@ def build_container(settings: Settings) -> Container:
     sources = tuple(
         adapter for source, adapter in available.items() if source in settings.enabled_sources
     )
+    # Its own PoliteHttp: a user's link must not wait for a whole collection run to
+    # release the shared lock. Same client, so the same User-Agent and timeout.
+    link_reader = LinkReader(
+        PoliteHttp(http_client, delay_seconds=settings.source_delay_seconds),
+        max_bytes=settings.link_max_bytes,
+        max_redirects=settings.link_max_redirects,
+    )
 
     return Container(
         engine=engine,
@@ -109,4 +118,5 @@ def build_container(settings: Settings) -> Container:
         judging=judging,
         http_client=http_client,
         sources=sources,
+        link_reader=link_reader,
     )

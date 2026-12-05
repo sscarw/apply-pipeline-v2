@@ -15,6 +15,7 @@ import httpx
 
 BLOCKING_STATUSES = frozenset({401, 403, 429})
 SERVER_ERROR = 500
+WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
 
 
 class SourceBlockedError(Exception):
@@ -68,15 +69,16 @@ class PoliteHttp:
         self._last_request: dict[str, float] = {}
         self._lock = asyncio.Lock()
 
-    async def get(self, url: str) -> httpx.Response:
+    async def get(self, url: str, *, max_bytes: int | None = None) -> httpx.Response:
         """Return the response (2xx or 3xx).
 
         Raises SourceBlockedError on a refusal and SourceFetchError when the page is
-        missing or still failing after the retries.
+        missing, larger than `max_bytes` (after decompression), or still failing after
+        the retries.
         """
         last_problem = ""
         for _attempt in range(self._retries + 1):
-            response = await self._get_once(url)
+            response = await self._get_once(url, max_bytes)
 
             if isinstance(response, str):
                 last_problem = response
@@ -108,17 +110,40 @@ class PoliteHttp:
 
         raise SourceFetchError(url, last_problem)
 
-    async def _get_once(self, url: str) -> httpx.Response | str:
+    async def _get_once(self, url: str, max_bytes: int | None) -> httpx.Response | str:
         """One request after the pause; a transport error comes back as its text."""
         host = httpx.URL(url).host
         async with self._lock:
             await self._pause(host)
             try:
-                return await self._client.get(url)
+                if max_bytes is None:
+                    return await self._client.get(url)
+                return await self._get_limited(url, max_bytes)
             except httpx.TransportError as error:
                 return f"{type(error).__name__}: {error}"
             finally:
                 self._last_request[host] = self._clock()
+
+    async def _get_limited(self, url: str, max_bytes: int) -> httpx.Response:
+        """Read the body in chunks and stop as soon as it grows past `max_bytes`."""
+        async with self._client.stream("GET", url) as response:
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise SourceFetchError(url, f"larger than {max_bytes} bytes")
+            # The body is already decompressed: drop the headers that describe the wire.
+            headers = [
+                (name, value)
+                for name, value in response.headers.multi_items()
+                if name.lower() not in WIRE_HEADERS
+            ]
+            return httpx.Response(
+                response.status_code,
+                headers=headers,
+                content=bytes(body),
+                request=response.request,
+            )
 
     async def _download_once(self, url: str, destination: IO[bytes], max_bytes: int) -> str | None:
         """One streamed request after the pause; returns a retryable problem or None."""

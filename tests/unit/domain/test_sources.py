@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 
 from apply_pipeline.domain.models import Vacancy
-from apply_pipeline.domain.sources import SourceBatch
+from apply_pipeline.domain.sources import LinkProblem, LinkResult, SourceBatch
 from apply_pipeline.domain.transitions import Source
 
 
@@ -44,3 +44,27 @@ def test_vacancy_from_another_source_is_rejected() -> None:
 def test_negative_skipped_is_rejected() -> None:
     with pytest.raises(ValueError, match="skipped"):
         SourceBatch(Source.DJINNI, (), skipped=-1)
+
+
+def test_link_result_holds_a_vacancy() -> None:
+    result = LinkResult(vacancy=_vacancy())
+
+    assert result.problem is None
+
+
+def test_failed_link_result_holds_the_problem() -> None:
+    result = LinkResult.failed(LinkProblem.BLOCKED, "https://work.ua/jobs/1/: blocked")
+
+    assert result.vacancy is None
+    assert result.problem is LinkProblem.BLOCKED
+    assert result.detail == "https://work.ua/jobs/1/: blocked"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [{}, {"vacancy": _vacancy(), "problem": LinkProblem.FAILED}],
+    ids=["neither", "both"],
+)
+def test_link_result_has_exactly_one_of_vacancy_and_problem(result: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="either a vacancy or a problem"):
+        LinkResult(**result)  # type: ignore[arg-type]

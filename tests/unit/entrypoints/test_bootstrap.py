@@ -4,6 +4,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
+from apply_pipeline.adapters.sources.link import LinkReader
 from apply_pipeline.config import Settings
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.entrypoints.bootstrap import build_container, utc_now
@@ -27,6 +28,7 @@ async def test_container_is_wired_without_touching_the_network() -> None:
     try:
         assert isinstance(container.judging, JudgingService)
         assert container.engine.url.database == "db"
+        assert isinstance(container.link_reader, LinkReader)
     finally:
         await container.aclose()
 

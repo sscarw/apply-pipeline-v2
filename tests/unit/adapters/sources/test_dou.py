@@ -1,9 +1,15 @@
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
-from apply_pipeline.adapters.sources.dou import DouSource, parse_dou_feed, split_dou_title
+from apply_pipeline.adapters.sources.dou import (
+    DouSource,
+    parse_dou_feed,
+    parse_dou_vacancy_page,
+    split_dou_title,
+)
 from apply_pipeline.domain.transitions import Source
 
 from .conftest import fixture_text, polite_http
@@ -184,3 +190,61 @@ async def test_redirect_is_reported() -> None:
 
     assert batch.vacancies == ()
     assert "redirect" in batch.errors[0]
+
+
+HONEYCOMB = "https://jobs.dou.ua/companies/honeycomb-software/vacancies/381652/"
+HARTIA = (
+    "https://jobs.dou.ua/companies/13-brigada-operativnogo-priznachennya-hartiya/vacancies/307101/"
+)
+
+
+def test_real_vacancy_page_is_parsed() -> None:
+    vacancy = parse_dou_vacancy_page(fixture_text("dou_vacancy.html"), HONEYCOMB)
+
+    assert vacancy is not None
+    assert vacancy.key == "dou:381652"
+    assert vacancy.url == HONEYCOMB
+    assert vacancy.title == "Trainee Software Engineer (Node.js/React, .NET/React, or Python/React)"
+    assert vacancy.company == "Honeycomb Software"
+    assert vacancy.location == "Львів, Рівне"
+    assert vacancy.salary_text is None
+    assert vacancy.published_at == datetime(2026, 12, 2, tzinfo=ZoneInfo("Europe/Kyiv"))
+    assert vacancy.description.startswith("Office-based — Rivne or Lviv, Ukraine")
+    assert not vacancy.description.endswith("Відгукнутись на вакансію")
+
+
+def test_real_vacancy_page_with_salary_is_parsed() -> None:
+    vacancy = parse_dou_vacancy_page(fixture_text("dou_vacancy_salary.html"), HARTIA)
+
+    assert vacancy is not None
+    assert vacancy.key == "dou:307101"
+    assert vacancy.company == "13 бригада оперативного призначення НГУ «Хартія»"
+    assert vacancy.salary_text == "$560–2800"
+    assert vacancy.published_at == datetime(2026, 11, 16, tzinfo=ZoneInfo("Europe/Kyiv"))
+
+
+def test_vacancy_page_url_keeps_only_the_canonical_part() -> None:
+    vacancy = parse_dou_vacancy_page(fixture_text("dou_vacancy.html"), HONEYCOMB + "?from=list")
+
+    assert vacancy is not None
+    assert vacancy.url == HONEYCOMB
+
+
+@pytest.mark.parametrize(
+    ("page", "url"),
+    [
+        ("<html>new layout</html>", HONEYCOMB),
+        (fixture_text("dou_vacancy.html"), "https://jobs.dou.ua/vacancies/?category=Python"),
+        (
+            fixture_text("dou_vacancy.html").replace('<div class="date">', '<div class="day">'),
+            HONEYCOMB,
+        ),
+        (
+            fixture_text("dou_vacancy.html").replace("b-typo vacancy-section", "b-typo"),
+            HONEYCOMB,
+        ),
+    ],
+    ids=["new-layout", "not-a-vacancy-link", "no-date", "no-description"],
+)
+def test_broken_vacancy_page_gives_none(page: str, url: str) -> None:
+    assert parse_dou_vacancy_page(page, url) is None

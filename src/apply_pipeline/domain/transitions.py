@@ -12,6 +12,8 @@ class Source(StrEnum):
     HAPPY_MONDAY = "happy_monday"
     REMOTE_OK = "remote_ok"
     DCZ = "dcz"
+    # Any other site with schema.org JobPosting data, added by a user through a link.
+    WEB = "web"
 
 
 class MatchStatus(StrEnum):
