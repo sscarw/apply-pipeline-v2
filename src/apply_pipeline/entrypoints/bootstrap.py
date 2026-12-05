@@ -16,8 +16,11 @@ from apply_pipeline.adapters.llm.models import build_judge_model
 from apply_pipeline.adapters.sources.djinni import DjinniSource
 from apply_pipeline.adapters.sources.dou import DouSource
 from apply_pipeline.adapters.sources.http import PoliteHttp, build_http_client
+from apply_pipeline.adapters.sources.robota import RobotaUaSource
+from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
 from apply_pipeline.domain.ports import UnitOfWork, VacancySource
+from apply_pipeline.domain.transitions import Source
 from apply_pipeline.services.judging import JudgingService
 
 
@@ -56,13 +59,27 @@ def build_container(settings: Settings) -> Container:
     )
     # One PoliteHttp for all sources: the pause is kept per host, across sources.
     http = PoliteHttp(http_client, delay_seconds=settings.source_delay_seconds)
-    sources: tuple[VacancySource, ...] = (
-        DjinniSource(
+    available: dict[Source, VacancySource] = {
+        Source.DJINNI: DjinniSource(
             http,
             search_urls=settings.djinni_search_urls,
             max_pages=settings.djinni_max_pages,
         ),
-        DouSource(http, feed_urls=settings.dou_feed_urls),
+        Source.DOU: DouSource(http, feed_urls=settings.dou_feed_urls),
+        Source.WORK_UA: WorkUaSource(
+            http,
+            search_urls=settings.work_ua_search_urls,
+            max_pages=settings.work_ua_max_pages,
+        ),
+        Source.ROBOTA_UA: RobotaUaSource(
+            http,
+            search_urls=settings.robota_ua_search_urls,
+            max_pages=settings.robota_ua_max_pages,
+        ),
+    }
+    # In the order of `Source`, whatever the order in the setting.
+    sources = tuple(
+        adapter for source, adapter in available.items() if source in settings.enabled_sources
     )
 
     return Container(

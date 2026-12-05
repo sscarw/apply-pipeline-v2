@@ -1,6 +1,7 @@
 from typing import Any
 
-from pydantic import SecretStr
+import pytest
+from pydantic import SecretStr, ValidationError
 
 from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
 from apply_pipeline.config import Settings
@@ -62,3 +63,23 @@ async def test_sources_are_wired_with_an_honest_client() -> None:
     finally:
         await container.aclose()
     assert container.http_client.is_closed
+
+
+async def test_enabled_sources_choose_the_adapters_in_a_fixed_order() -> None:
+    container = build_container(
+        _settings(enabled_sources=[Source.ROBOTA_UA, Source.WORK_UA, Source.DJINNI])
+    )
+
+    try:
+        assert [source.source for source in container.sources] == [
+            Source.DJINNI,
+            Source.WORK_UA,
+            Source.ROBOTA_UA,
+        ]
+    finally:
+        await container.aclose()
+
+
+def test_unknown_source_name_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        _settings(enabled_sources=["linkedin"])

@@ -1,0 +1,204 @@
+{
+ "id": 11425743,
+ "name": "Data Engineer (Python, Snowflake, Azure)",
+ "logo": "15469395_20250619204422.png",
+ "designBannerUrl": null,
+ "designBannerFullUrl": null,
+ "notebookId": 15469395,
+ "companyName": "NDA Recruitment",
+ "verifiedCompany": true,
+ "contactPerson": "",
+ "contactPhoto": "",
+ "contactPhone": "",
+ "contactUrl": "https://nda.in.ua/",
+ "contactURL": "https://nda.in.ua/",
+ "socials": [],
+ "date": "2026-12-05T11:01:00.033",
+ "dateTxt": "9 часов назад",
+ "isActive": true,
+ "isLiked": false,
+ "isAgency": true,
+ "noCvApply": false,
+ "isApply": false,
+ "applyDate": null,
+ "isApplyViewed": false,
+ "isEnableImage": true,
+ "isShowMiniProf": true,
+ "salary": 0,
+ "salaryFrom": null,
+ "salaryTo": null,
+ "salaryComment": "",
+ "hot": true,
+ "formApplyCustomUrl": "",
+ "description": " <head></head><p>Наш партнер — інноваційна технологічна компанія, яка розробляє та впроваджує рішення у сфері Embedded Systems та RF-інженерії. Компанія створює сучасні електронні продукти для оборонної сфери України.</p><p>Шукаємо <strong>Data Engineer</strong>, який допоможе розвивати інфраструктуру даних: інтегрувати інформацію з різних джерел, будувати надійні пайплайни та готувати дані для аналітики.</p><h3>Що ви робитимете</h3><ul><li> Розроблятимете та підтримуватимете пайплайни даних на <strong>Python і Prefect</strong>.</li><li> Інтегруватимете дані з API, Excel/SharePoint, вебскраперів, логів та внутрішніх сервісів.</li><li> Реалізовуватимете ELT-процеси, інкрементальне завантаження та трансформації даних у <strong>Snowflake</strong>.</li><li> Братимете участь у проєктуванні схем і моделей даних та готуватимете датасети для аналітики й BI.</li><li> Працюватимете з <strong>Azure Blob Storage</strong> як основою data lake.</li><li> Забезпечуватимете якість даних: налаштовуватимете тести, моніторинг та сповіщення про помилки.</li><li> Оптимізуватимете запити й продуктивність пайплайнів.</li><li> Діагностуватимете та усуватимете проблеми в production, братимете участь у міграціях даних.</li><li> Документуватимете технічні рішення та братимете участь у code review.</li></ul><h3>Що для нас важливо</h3><ul><li> Від <strong>2 років досвіду</strong> на позиції Data Engineer.</li><li> Впевнене володіння <strong>Python і SQL</strong>, зокрема досвід написання production-коду, тестування та оптимізації запитів.</li><li> Досвід роботи зі <strong>Snowflake</strong> і розуміння принципів проєктування баз даних.</li><li> Досвід роботи з оркестраторами пайплайнів: <strong>Prefect, Dagster</strong> або аналогами.</li><li> Розуміння ETL/ELT, інкрементального завантаження, ідемпотентності, повторних спроб і backfill.</li><li> Досвід роботи з <strong>Azure Blob Storage</strong> або аналогічними object storage.</li><li> Знання <strong>Git, Docker і CI/CD</strong>; досвід із GitHub Actions буде перевагою.</li><li> Уміння самостійно доводити задачі до production та пояснювати свої рішення.</li></ul><h3>Буде перевагою</h3><ul><li> Production-досвід із <strong>dbt</strong>.</li><li> Інтеграція даних з IoT-джерел.</li><li> Досвід із Grafana/Prometheus, Terraform/Ansible.</li><li> Знання Power BI або Elasticsearch.</li><li> Досвід інтеграції LLM та підготовки даних для навчання ML-моделей.</li></ul><h3>Що пропонує компанія</h3><ul><li> Роботу над технологічними продуктами для оборонної сфери України.</li><li> Співпрацю з інженерною командою та експертами різних технічних напрямів.</li><li> Можливості професійного розвитку.</li><li> Конкурентний рівень компенсації.</li></ul><p><strong>Зацікавила вакансія? Надсилайте резюме — будемо раді познайомитися!</strong></p> ",
+ "branchId": 5,
+ "branchName": "HR",
+ "cityId": 1,
+ "cityName": "Киев",
+ "vacancyAddress": "",
+ "districtId": 0,
+ "districtName": "",
+ "metroId": 0,
+ "metroName": "",
+ "metroBranchId": 0,
+ "isShowMap": true,
+ "latitude": 50.4500336,
+ "longitude": 30.5241361,
+ "publicationType": 2,
+ "customDesign": null,
+ "profLevelId": 3,
+ "scheduleId": 1,
+ "dataSource": "Database",
+ "languages": [],
+ "images": [],
+ "mediaItems": [],
+ "searchTags": [
+  {
+   "id": 1583,
+   "name": "Python",
+   "synonymGroupId": 502,
+   "rate": 1,
+   "vacancySearchCount": 127667
+  },
+  {
+   "id": 62081,
+   "name": "Azure",
+   "synonymGroupId": 14828,
+   "rate": 0,
+   "vacancySearchCount": 946
+  },
+  {
+   "id": 61862,
+   "name": "Data Engineer",
+   "synonymGroupId": 11373,
+   "rate": 0,
+   "vacancySearchCount": 448
+  },
+  {
+   "id": 63042,
+   "name": "Middle Data Engineer",
+   "synonymGroupId": 15113,
+   "rate": 0,
+   "vacancySearchCount": 1
+  }
+ ],
+ "clusters": [
+  {
+   "id": 52,
+   "name": "Тип занятости",
+   "groups": [
+    {
+     "id": 7140,
+     "name": "Полная занятость"
+    }
+   ]
+  },
+  {
+   "id": 36,
+   "name": "ПО",
+   "groups": [
+    {
+     "id": 7698,
+     "name": "Microsoft Excel"
+    },
+    {
+     "id": 11459,
+     "name": "MS Office"
+    }
+   ]
+  },
+  {
+   "id": 32,
+   "name": "Язык программирования",
+   "groups": [
+    {
+     "id": 415,
+     "name": "SQL"
+    },
+    {
+     "id": 502,
+     "name": "Python"
+    }
+   ]
+  },
+  {
+   "id": 1,
+   "name": "База данных",
+   "groups": [
+    {
+     "id": 415,
+     "name": "SQL"
+    },
+    {
+     "id": 14717,
+     "name": "ElasticSearch"
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "name": "Система автоматизации",
+   "groups": [
+    {
+     "id": 921,
+     "name": "BI"
+    }
+   ]
+  },
+  {
+   "id": 82,
+   "name": "Система бизнес-анализа",
+   "groups": [
+    {
+     "id": 14622,
+     "name": "Power BI"
+    }
+   ]
+  },
+  {
+   "id": 83,
+   "name": "Платформа для разработки",
+   "groups": [
+    {
+     "id": 69,
+     "name": "SharePoint"
+    }
+   ]
+  },
+  {
+   "id": 35,
+   "name": "ПО для финансовой / экономической сферы",
+   "groups": [
+    {
+     "id": 7698,
+     "name": "Microsoft Excel"
+    }
+   ]
+  },
+  {
+   "id": 174,
+   "name": "Опыт работы",
+   "groups": [
+    {
+     "id": 14752,
+     "name": "Опыт работы от 2 лет "
+    }
+   ]
+  },
+  {
+   "id": 171,
+   "name": "Инструменты визуализации данных",
+   "groups": [
+    {
+     "id": 14622,
+     "name": "Power BI"
+    }
+   ]
+  }
+ ],
+ "badges": [],
+ "candidatesScreeningOptions": {
+  "questionnaireId": "",
+  "isEnabled": false
+ }
+}

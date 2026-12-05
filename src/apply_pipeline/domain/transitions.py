@@ -7,6 +7,8 @@ from typing import Final
 class Source(StrEnum):
     DJINNI = "djinni"
     DOU = "dou"
+    WORK_UA = "work_ua"
+    ROBOTA_UA = "robota_ua"
 
 
 class MatchStatus(StrEnum):

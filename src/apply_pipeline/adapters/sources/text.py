@@ -44,6 +44,21 @@ def html_to_text(html: str) -> str:
     return clean_text("".join(collector.parts))
 
 
+def inner_html_by_id(html: str, element_id: str) -> str | None:
+    """The HTML inside the element with this id, nested elements of the same tag included."""
+    start = re.search(rf'<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\bid="{re.escape(element_id)}"[^>]*>', html)
+    if start is None:
+        return None
+
+    tag = start.group(1)
+    depth = 1
+    for edge in re.finditer(rf"<{tag}\b|</{tag}\s*>", html[start.end() :], re.IGNORECASE):
+        depth += -1 if edge.group(0).startswith("</") else 1
+        if depth == 0:
+            return html[start.end() : start.end() + edge.start()]
+    return None
+
+
 def clean_text(text: str) -> str:
     """Trim every line, squeeze spaces (also non-breaking) and keep at most one blank line."""
     lines = (" ".join(line.split()) for line in text.splitlines())

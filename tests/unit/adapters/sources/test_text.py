@@ -1,6 +1,6 @@
 import pytest
 
-from apply_pipeline.adapters.sources.text import clean_text, html_to_text
+from apply_pipeline.adapters.sources.text import clean_text, html_to_text, inner_html_by_id
 
 
 def test_paragraphs_and_lists_become_lines() -> None:
@@ -40,3 +40,14 @@ def test_line_breaks_split_lines() -> None:
 )
 def test_clean_text(raw: str, expected: str) -> None:
     assert clean_text(raw) == expected
+
+
+def test_inner_html_includes_nested_elements_of_the_same_tag() -> None:
+    html = '<div id="a"><div id="b">x</div><p>y</p></div><div>z</div>'
+
+    assert inner_html_by_id(html, "a") == '<div id="b">x</div><p>y</p>'
+
+
+def test_inner_html_of_a_missing_or_unclosed_element_is_none() -> None:
+    assert inner_html_by_id("<div>x</div>", "a") is None
+    assert inner_html_by_id('<div id="a"><div>x</div>', "a") is None

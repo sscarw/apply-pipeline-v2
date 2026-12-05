@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import PostgresDsn, RedisDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from apply_pipeline.domain.transitions import Source
+
 
 class Settings(BaseSettings):
     app_env: Literal["dev", "test", "prod"] = "dev"
@@ -22,6 +24,9 @@ class Settings(BaseSettings):
     http_timeout_seconds: float = 30.0
     source_delay_seconds: float = 4.0
     # Lists come from the environment as JSON, e.g. DOU_FEED_URLS='["https://..."]'.
+    # work.ua and robota.ua answer our client with a Cloudflare challenge (checked
+    # 2026-12-05); we never try to pass one, so they stay off until a site allows us.
+    enabled_sources: list[Source] = [Source.DJINNI, Source.DOU]
     djinni_search_urls: list[str] = [
         "https://djinni.co/jobs/?primary_keyword=Python&exp_level=no_exp&exp_level=1y",
         "https://djinni.co/jobs/?primary_keyword=ML+AI&exp_level=no_exp&exp_level=1y",
@@ -33,6 +38,21 @@ class Settings(BaseSettings):
         "https://jobs.dou.ua/vacancies/feeds/?category=AI%2FML&exp=0-1",
         "https://jobs.dou.ua/vacancies/feeds/?category=Data%20Science&exp=0-1",
     ]
+    # work.ua forbids experience/salary filters in robots.txt, so searches are categories.
+    work_ua_search_urls: list[str] = [
+        "https://www.work.ua/jobs-python/",
+        "https://www.work.ua/jobs-machine+learning/",
+        "https://www.work.ua/jobs-data+science/",
+    ]
+    work_ua_max_pages: int = 2
+    # The internal API of robota.ua (the site itself is behind a challenge). 20 per page,
+    # and every vacancy costs one more request for its description.
+    robota_ua_search_urls: list[str] = [
+        "https://api.robota.ua/vacancy/search?keyWords=python&sortBy=Date",
+        "https://api.robota.ua/vacancy/search?keyWords=machine+learning&sortBy=Date",
+        "https://api.robota.ua/vacancy/search?keyWords=data+science&sortBy=Date",
+    ]
+    robota_ua_max_pages: int = 1
 
     model_config = SettingsConfigDict(
         env_file=".env",
