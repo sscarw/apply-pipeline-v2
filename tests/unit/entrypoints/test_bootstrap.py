@@ -4,6 +4,7 @@ from pydantic import SecretStr
 
 from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
 from apply_pipeline.config import Settings
+from apply_pipeline.domain.transitions import Source
 from apply_pipeline.entrypoints.bootstrap import build_container, utc_now
 from apply_pipeline.services.judging import JudgingService
 
@@ -44,3 +45,20 @@ async def test_every_call_gives_a_new_unit_of_work() -> None:
 
 def test_clock_is_timezone_aware() -> None:
     assert utc_now().utcoffset() is not None
+
+
+async def test_sources_are_wired_with_an_honest_client() -> None:
+    container = build_container(
+        _settings(http_user_agent="apply-pipeline/test (+https://example.org)")
+    )
+
+    try:
+        assert [source.source for source in container.sources] == [Source.DJINNI, Source.DOU]
+        assert (
+            container.http_client.headers["User-Agent"]
+            == "apply-pipeline/test (+https://example.org)"
+        )
+        assert container.http_client.follow_redirects is False
+    finally:
+        await container.aclose()
+    assert container.http_client.is_closed

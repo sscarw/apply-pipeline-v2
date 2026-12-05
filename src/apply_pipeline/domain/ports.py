@@ -8,7 +8,8 @@ from apply_pipeline.domain.judge import JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.transitions import MatchStatus
+from apply_pipeline.domain.sources import SourceBatch
+from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
 
@@ -41,6 +42,24 @@ class VacancyJudge(Protocol):
         On UNAVAILABLE, REJECTED or INVALID_OUTPUT, return a verdict with
         fail_open=True instead of raising.
         """
+        ...
+
+
+class VacancySource(Protocol):
+    """A site that vacancies are collected from (Djinni, DOU, later work.ua).
+
+    One call fetches everything the source is configured to watch and never
+    raises for network or parsing problems: they are reported in the batch, so one
+    broken source does not stop the others.
+    """
+
+    @property
+    def source(self) -> Source:
+        """Which source this adapter reads."""
+        ...
+
+    async def fetch(self) -> SourceBatch:
+        """Collect the current vacancies, without duplicates inside the batch."""
         ...
 
 

@@ -9,6 +9,8 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.0",
+    "defusedxml>=0.7.1",
+    "httpx>=0.28.1",
     "jinja2>=3.1.6",
     "langgraph>=1.2.11",
     "psycopg[binary]>=3.3.5",
@@ -16,6 +18,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "redis>=8.1.0",
     "sqlalchemy[asyncio]>=2.0.54",
+    "tzdata>=2026.4",
 ]
 
 [build-system]
@@ -31,6 +34,7 @@ dev = [
     "pytest-asyncio>=1.4.0",
     "ruff>=0.16.7",
     "testcontainers[postgres]>=4.15.0",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [tool.ruff]

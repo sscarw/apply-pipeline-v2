@@ -16,6 +16,24 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-haiku-5-5"
 
+    # Vacancy collection. The User-Agent names the project and how to reach it, never a
+    # person's e-mail; every host gets at most one request per `source_delay_seconds`.
+    http_user_agent: str = "apply-pipeline/0.1 (+https://github.com/sscarw/apply-pipeline-v2)"
+    http_timeout_seconds: float = 30.0
+    source_delay_seconds: float = 4.0
+    # Lists come from the environment as JSON, e.g. DOU_FEED_URLS='["https://..."]'.
+    djinni_search_urls: list[str] = [
+        "https://djinni.co/jobs/?primary_keyword=Python&exp_level=no_exp&exp_level=1y",
+        "https://djinni.co/jobs/?primary_keyword=ML+AI&exp_level=no_exp&exp_level=1y",
+        "https://djinni.co/jobs/?primary_keyword=Data+Science&exp_level=no_exp&exp_level=1y",
+    ]
+    djinni_max_pages: int = 3
+    dou_feed_urls: list[str] = [
+        "https://jobs.dou.ua/vacancies/feeds/?category=Python&exp=0-1",
+        "https://jobs.dou.ua/vacancies/feeds/?category=AI%2FML&exp=0-1",
+        "https://jobs.dou.ua/vacancies/feeds/?category=Data%20Science&exp=0-1",
+    ]
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apply_pipeline.adapters.db.engine import create_engine, create_session_factory
@@ -12,8 +13,11 @@ from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
 from apply_pipeline.adapters.llm.judge_agent import build_judge_agent
 from apply_pipeline.adapters.llm.judge_graph import LangGraphVacancyJudge, build_judge_graph
 from apply_pipeline.adapters.llm.models import build_judge_model
+from apply_pipeline.adapters.sources.djinni import DjinniSource
+from apply_pipeline.adapters.sources.dou import DouSource
+from apply_pipeline.adapters.sources.http import PoliteHttp, build_http_client
 from apply_pipeline.config import Settings
-from apply_pipeline.domain.ports import UnitOfWork
+from apply_pipeline.domain.ports import UnitOfWork, VacancySource
 from apply_pipeline.services.judging import JudgingService
 
 
@@ -26,10 +30,15 @@ class Container:
     engine: AsyncEngine
     uow_factory: Callable[[], UnitOfWork]
     judging: JudgingService
+    http_client: httpx.AsyncClient
+    sources: tuple[VacancySource, ...]
 
     async def aclose(self) -> None:
-        """Close every pooled connection; call it once when the process is done."""
-        await self.engine.dispose()
+        """Close pooled connections and the HTTP client; call once when the process is done."""
+        try:
+            await self.http_client.aclose()
+        finally:
+            await self.engine.dispose()
 
 
 def build_container(settings: Settings) -> Container:
@@ -41,4 +50,25 @@ def build_container(settings: Settings) -> Container:
     judge = LangGraphVacancyJudge(build_judge_graph(build_judge_agent(build_judge_model(settings))))
     judging = JudgingService(uow_factory, judge, clock=utc_now)
 
-    return Container(engine=engine, uow_factory=uow_factory, judging=judging)
+    http_client = build_http_client(
+        user_agent=settings.http_user_agent,
+        timeout_seconds=settings.http_timeout_seconds,
+    )
+    # One PoliteHttp for all sources: the pause is kept per host, across sources.
+    http = PoliteHttp(http_client, delay_seconds=settings.source_delay_seconds)
+    sources: tuple[VacancySource, ...] = (
+        DjinniSource(
+            http,
+            search_urls=settings.djinni_search_urls,
+            max_pages=settings.djinni_max_pages,
+        ),
+        DouSource(http, feed_urls=settings.dou_feed_urls),
+    )
+
+    return Container(
+        engine=engine,
+        uow_factory=uow_factory,
+        judging=judging,
+        http_client=http_client,
+        sources=sources,
+    )
