@@ -1,0 +1,104 @@
+/*
+ * Design tokens: the only place for colors, fonts, spacing and shapes.
+ * PROVISIONAL neutral values until the design brief (D10); see docs/DESIGN.md.
+ * Change values here, keep the names: templates and components use the names only.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --color-bg: #f7f7f8;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-border: #dcdce0;
+
+  /* Text */
+  --color-text: #1b1b1f;
+  --color-text-muted: #5c5c66;
+  --color-text-inverse: #ffffff;
+
+  /* Brand */
+  --color-accent: #3b5bdb;
+  --color-accent-hover: #2f4ac0;
+  --color-on-accent: #ffffff;
+
+  /* Status (always paired with an icon or text, never color alone) */
+  --color-success: #1f7a3d;
+  --color-warning: #8a5a00;
+  --color-danger: #b42318;
+  --color-info: #175cd3;
+
+  /* Match score */
+  --color-score-high: var(--color-success);
+  --color-score-mid: var(--color-warning);
+  --color-score-low: var(--color-text-muted);
+
+  /* Type (the font must cover Cyrillic: ї, є, ґ) */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "Segoe UI Mono", Menlo, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --leading: 1.5;
+
+  /* Space (4 px scale) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+
+  /* Shape */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.06);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.08);
+
+  /* Focus ring: visible on every interactive element */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #121215;
+    --color-surface: #1b1b20;
+    --color-surface-raised: #24242a;
+    --color-border: #34343c;
+    --color-text: #ececf1;
+    --color-text-muted: #a1a1ad;
+    --color-text-inverse: #121215;
+    --color-accent: #7c93ff;
+    --color-accent-hover: #95a8ff;
+    --color-on-accent: #0d0d12;
+    --color-success: #4cc77a;
+    --color-warning: #e0a83a;
+    --color-danger: #f0715f;
+    --color-info: #6ea8fe;
+  }
+}
+
+/* Manual switch: <html data-theme="dark"> wins over the system setting. */
+:root[data-theme="dark"] {
+  --color-bg: #121215;
+  --color-surface: #1b1b20;
+  --color-surface-raised: #24242a;
+  --color-border: #34343c;
+  --color-text: #ececf1;
+  --color-text-muted: #a1a1ad;
+  --color-text-inverse: #121215;
+  --color-accent: #7c93ff;
+  --color-accent-hover: #95a8ff;
+  --color-on-accent: #0d0d12;
+  --color-success: #4cc77a;
+  --color-warning: #e0a83a;
+  --color-danger: #f0715f;
+  --color-info: #6ea8fe;
+}
