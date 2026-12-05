@@ -2,9 +2,14 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.models.fallback import FallbackModel
 
-from apply_pipeline.adapters.llm.models import build_judge_model
+from apply_pipeline.adapters.llm.models import (
+    build_judge_model,
+    is_availability_error,
+    is_rejection,
+)
 from apply_pipeline.config import Settings
 
 
@@ -74,3 +79,37 @@ def test_openai_models_run_with_reasoning_off() -> None:
         {"openai_reasoning_effort": "none"},
     ]
     assert model.models[2].settings is None
+
+
+@pytest.mark.parametrize("status", [400, 401, 404, 422])
+def test_client_errors_do_not_switch_models(status: int) -> None:
+    error = ModelHTTPError(status, "gpt-6-luna")
+
+    assert is_availability_error(error) is False
+    assert is_rejection(error) is True
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_overload_and_server_errors_switch_models(status: int) -> None:
+    error = ModelHTTPError(status, "gpt-6-luna")
+
+    assert is_availability_error(error) is True
+    assert is_rejection(error) is False
+
+
+def test_error_without_status_switches_models() -> None:
+    error = ModelAPIError("gpt-6-luna", "connection dropped")
+
+    assert is_availability_error(error) is True
+    assert is_rejection(error) is False
+
+
+def test_unrelated_error_does_not_switch_models() -> None:
+    assert is_availability_error(ValueError("bug")) is False
+
+
+def test_judge_model_switches_only_on_availability_errors() -> None:
+    model = build_judge_model(_settings())
+
+    assert isinstance(model, FallbackModel)
+    assert model._exception_handlers == [is_availability_error]  # noqa: SLF001

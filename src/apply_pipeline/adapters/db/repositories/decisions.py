@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apply_pipeline.adapters.db.mappers import verdict_to_decision_row
@@ -89,7 +89,10 @@ class SqlAlchemyJudgeDecisionLog:
                 JudgeDecisionRow.profile_version == profile_version,
                 JudgeDecisionRow.prompt_version == prompt_version,
                 JudgeDecisionRow.vacancy_hash == vacancy_hash,
-                JudgeDecisionRow.failure.is_distinct_from(JudgeFailure.UNAVAILABLE.value),
+                or_(
+                    JudgeDecisionRow.failure.is_(None),
+                    JudgeDecisionRow.failure == JudgeFailure.INVALID_OUTPUT.value,
+                ),
             )
         )
 

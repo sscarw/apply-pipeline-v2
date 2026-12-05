@@ -33,6 +33,7 @@ class JudgingReport:
     judged: int = 0
     filtered_out: int = 0
     unavailable: int = 0
+    rejected: int = 0
     invalid_output: int = 0
     skipped: int = 0
     stopped_early: bool = False
@@ -60,7 +61,7 @@ class JudgingService:
         if limit < 1:
             raise ValueError("limit must be at least 1")
 
-        judged = filtered_out = unavailable = invalid_output = skipped = 0
+        judged = filtered_out = unavailable = rejected = invalid_output = skipped = 0
         stopped_early = False
 
         # Phase 1: read. Domain objects are plain dataclasses, so they stay usable
@@ -137,6 +138,14 @@ class JudgingService:
                     stopped_early = True
                     break
 
+                if verdict.failure is JudgeFailure.REJECTED:
+                    # Our request was refused (4xx): the next calls would be refused the
+                    # same way until code or config is fixed. Free to retry after that.
+                    await uow.commit()
+                    rejected += 1
+                    stopped_early = True
+                    break
+
                 if verdict.failure is JudgeFailure.INVALID_OUTPUT:
                     # Paid and unusable: the match stays `new` for a manual re-judge.
                     await uow.commit()
@@ -157,6 +166,7 @@ class JudgingService:
             judged=judged,
             filtered_out=filtered_out,
             unavailable=unavailable,
+            rejected=rejected,
             invalid_output=invalid_output,
             skipped=skipped,
             stopped_early=stopped_early,

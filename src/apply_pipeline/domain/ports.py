@@ -18,8 +18,10 @@ class VacancyJudge(Protocol):
     Services depend on this port rather than on a specific model provider,
     so the judge can be replaced with a fake in tests.
 
-    If the model is unavailable, the judge does not raise because of that
-    failure and instead returns a verdict with fail_open=True.
+    The judge does not raise for model failures; it returns a verdict with
+    fail_open=True and a JudgeFailure telling them apart: UNAVAILABLE (model
+    down, free), REJECTED (our request was refused with a 4xx, free, needs a code
+    or config fix) and INVALID_OUTPUT (answered and billed, never valid).
     """
 
     @property
@@ -36,8 +38,8 @@ class VacancyJudge(Protocol):
     ) -> JudgeVerdict:
         """Judge a vacancy against the profile and return a structured verdict.
 
-        If the model is unavailable, return a verdict with fail_open=True
-        instead of raising an availability error.
+        On UNAVAILABLE, REJECTED or INVALID_OUTPUT, return a verdict with
+        fail_open=True instead of raising.
         """
         ...
 
@@ -183,7 +185,8 @@ class JudgeDecisionLog(Protocol):
         """Tell whether this exact decision was already paid for.
 
         True for a successful decision and for an INVALID_OUTPUT failure.
-        UNAVAILABLE failures cost nothing, so they do not count and are retried.
+        UNAVAILABLE and REJECTED failures cost nothing, so they do not count and
+        are retried (REJECTED once the code or config is fixed).
         """
         ...
 

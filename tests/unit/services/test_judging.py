@@ -73,6 +73,7 @@ def _blocked() -> JudgeVerdict:
 
 
 UNAVAILABLE = JudgeVerdict((), None, "judge_v2", None, JudgeFailure.UNAVAILABLE, 0)
+REJECTED = JudgeVerdict((), None, "judge_v2", None, JudgeFailure.REJECTED, 0)
 INVALID_OUTPUT = JudgeVerdict((), None, "judge_v2", USAGE, JudgeFailure.INVALID_OUTPUT, 0)
 
 
@@ -190,6 +191,32 @@ async def test_unavailable_is_retried_next_run() -> None:
     report = await world.run()
 
     assert report == JudgingReport(judged=1)
+    assert world.status("1") is MatchStatus.JUDGED
+
+
+async def test_rejected_request_stops_the_run_and_stays_new() -> None:
+    world = World({"djinni:1": _passing, "djinni:2": REJECTED, "djinni:3": _passing})
+
+    report = await world.run()
+
+    assert report == JudgingReport(judged=1, rejected=1, stopped_early=True)
+    assert [key for key, _ in world.judge.calls] == ["djinni:1", "djinni:2"]
+    assert world.status("2") is MatchStatus.NEW
+    assert world.status("3") is MatchStatus.NEW
+    decisions = {decision.vacancy_key: decision for decision in world.store.decisions}
+    assert decisions["djinni:2"].verdict.failure is JudgeFailure.REJECTED
+
+
+async def test_rejected_is_judged_again_next_run() -> None:
+    answers: dict[str, Answer] = {"djinni:1": REJECTED}
+    world = World(answers)
+    await world.run()
+
+    answers["djinni:1"] = _passing
+    report = await world.run()
+
+    assert report == JudgingReport(judged=1)
+    assert len(world.judge.calls) == 2
     assert world.status("1") is MatchStatus.JUDGED
 
 

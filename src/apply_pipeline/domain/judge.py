@@ -9,13 +9,17 @@ from apply_pipeline.domain.errors import InvalidVerdictError
 class JudgeFailure(StrEnum):
     """Why the judge produced no result, told apart by money spent.
 
-    UNAVAILABLE: no model answered at all, so nothing was billed. The vacancy stays
-    new and the next scheduled run judges it again for free.
+    UNAVAILABLE: no model answered at all (timeout, 429, 5xx), so nothing was billed.
+    The vacancy stays new and the next scheduled run judges it again for free.
+    REJECTED: the provider refused our request (HTTP 4xx other than 429: bad key,
+    model name or parameter), so nothing was billed. Retrying cannot help until the
+    code or config is fixed; after that the vacancy is judged again for free.
     INVALID_OUTPUT: a model answered and was billed, but never with a valid result.
     It is not retried automatically and waits for a manual re-judge.
     """
 
     UNAVAILABLE = "unavailable"
+    REJECTED = "rejected"
     INVALID_OUTPUT = "invalid_output"
 
 
@@ -49,8 +53,9 @@ class JudgeVerdict:
 
     A verdict with a failure carries no results and no summary. It has usage
     exactly when the failure was billed (INVALID_OUTPUT), so spending is never
-    lost. A verdict without a failure comes from a valid model answer and always
-    has a summary and usage.
+    lost; UNAVAILABLE and REJECTED are free and carry no usage.
+    A verdict without a failure comes from a valid model answer and always has a
+    summary and usage.
     """
 
     results: tuple[CriterionResult, ...]
@@ -89,7 +94,7 @@ class JudgeVerdict:
             raise InvalidVerdictError("Billed failure must keep its usage.")
 
         if not billed and self.usage is not None:
-            raise InvalidVerdictError("Unavailable model cannot have usage.")
+            raise InvalidVerdictError("Free failure (unavailable, rejected) cannot have usage.")
 
     @property
     def fail_open(self) -> bool:

@@ -8,6 +8,7 @@ from apply_pipeline.domain.errors import InvalidVerdictError
 from apply_pipeline.domain.judge import JudgeFailure, JudgeUsage, JudgeVerdict
 
 UNAVAILABLE = JudgeFailure.UNAVAILABLE
+REJECTED = JudgeFailure.REJECTED
 INVALID_OUTPUT = JudgeFailure.INVALID_OUTPUT
 
 USAGE = JudgeUsage("gpt-4.1-mini", 1400, 300, 1024, Decimal("0.0011"))
@@ -16,7 +17,11 @@ RESULTS = (CriterionResult("python", CriterionStatus.MET, "Python 3.13"),)
 
 def test_failure_values_are_lowercase() -> None:
     # Stored in the database next to every decision.
-    assert [failure.value for failure in JudgeFailure] == ["unavailable", "invalid_output"]
+    assert [failure.value for failure in JudgeFailure] == [
+        "unavailable",
+        "rejected",
+        "invalid_output",
+    ]
 
 
 def test_judged_verdict() -> None:
@@ -28,6 +33,13 @@ def test_judged_verdict() -> None:
 
 def test_unavailable_verdict_is_free() -> None:
     verdict = JudgeVerdict((), None, "judge_v2", None, UNAVAILABLE, 0)
+
+    assert verdict.fail_open is True
+    assert verdict.usage is None
+
+
+def test_rejected_verdict_is_free() -> None:
+    verdict = JudgeVerdict((), None, "judge_v2", None, REJECTED, 0)
 
     assert verdict.fail_open is True
     assert verdict.usage is None
@@ -69,6 +81,7 @@ INVALID_VERDICTS: dict[str, Callable[[], JudgeVerdict]] = {
     "failed-with-summary": lambda: JudgeVerdict((), "s", "v", USAGE, INVALID_OUTPUT, 0),
     "failed-with-discarded": lambda: JudgeVerdict((), None, "v", None, UNAVAILABLE, 1),
     "unavailable-with-usage": lambda: JudgeVerdict((), None, "v", USAGE, UNAVAILABLE, 0),
+    "rejected-with-usage": lambda: JudgeVerdict((), None, "v", USAGE, REJECTED, 0),
     "billed-failure-without-usage": lambda: JudgeVerdict((), None, "v", None, INVALID_OUTPUT, 0),
 }
 

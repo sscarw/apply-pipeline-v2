@@ -16,6 +16,7 @@ from apply_pipeline.adapters.llm.judge_agent import (
     JudgeDeps,
     vacancy_to_prompt,
 )
+from apply_pipeline.adapters.llm.models import is_rejection
 from apply_pipeline.adapters.llm.prompts import (
     JUDGE_PROMPT_VERSION,
     prompted_criteria,
@@ -43,6 +44,14 @@ class JudgeState(TypedDict, total=False):
     error: str | None
 
     verdict: JudgeVerdict | None
+
+
+def _leaf_errors(error: BaseException) -> list[BaseException]:
+    """Flatten a FallbackExceptionGroup (and nested groups) into its plain errors."""
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for inner in error.exceptions for leaf in _leaf_errors(inner)]
+
+    return [error]
 
 
 def _to_judge_usage(
@@ -91,9 +100,12 @@ def build_judge_graph(
                 error: BaseException,
             ) -> dict[str, object]:
                 if run_usage.requests == 0:
+                    rejected = any(is_rejection(leaf) for leaf in _leaf_errors(error))
                     return {
                         "error": str(error),
-                        "failure": JudgeFailure.UNAVAILABLE,
+                        "failure": (
+                            JudgeFailure.REJECTED if rejected else JudgeFailure.UNAVAILABLE
+                        ),
                         "usage": None,
                     }
 

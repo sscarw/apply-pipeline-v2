@@ -34,9 +34,15 @@ async def main() -> None:
         print(f"judged:         {report.judged}")
         print(f"filtered out:   {report.filtered_out}")
         print(f"unavailable:    {report.unavailable}")
+        print(f"rejected:       {report.rejected}")
         print(f"invalid output: {report.invalid_output}")
         print(f"skipped:        {report.skipped}")
         print(f"stopped early:  {report.stopped_early}")
+        if report.rejected > 0:
+            print(
+                "\nthe provider rejected our request: "
+                "check the key, model name and request parameters"
+            )
 
         async with container.uow_factory() as uow:
             best = await uow.matches.list_for_user(user.id, status=MatchStatus.JUDGED, limit=TOP)

@@ -82,9 +82,9 @@ def make_verdict(
     *,
     cost: Decimal | None = Decimal("0.0017"),
 ) -> JudgeVerdict:
-    """A verdict of the given kind; UNAVAILABLE never has usage, so no cost."""
+    """A verdict of the given kind; free failures never have usage, so no cost."""
     usage = JudgeUsage("gpt-4.1-mini", 2300, 180, 1024, cost)
-    if failure is JudgeFailure.UNAVAILABLE:
+    if failure in (JudgeFailure.UNAVAILABLE, JudgeFailure.REJECTED):
         return JudgeVerdict((), None, "judge_v2", None, failure, 0)
     if failure is JudgeFailure.INVALID_OUTPUT:
         return JudgeVerdict((), None, "judge_v2", usage, failure, 0)

@@ -22,6 +22,7 @@ from .factories import AddVacancies, make_match, make_user, make_verdict, reload
 HASH = "a" * 64
 DAY = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 UNAVAILABLE = JudgeFailure.UNAVAILABLE
+REJECTED = JudgeFailure.REJECTED
 INVALID_OUTPUT = JudgeFailure.INVALID_OUTPUT
 
 
@@ -100,12 +101,13 @@ async def test_every_failure_is_stored(
     match: Match,
 ) -> None:
     await _record(decisions, match, UNAVAILABLE)
+    await _record(decisions, match, REJECTED)
     await _record(decisions, match, INVALID_OUTPUT)
     await reload(session)
 
     failures = (await session.scalars(select(JudgeDecisionRow.failure))).all()
 
-    assert set(failures) == {"invalid_output", "unavailable"}
+    assert set(failures) == {"invalid_output", "unavailable", "rejected"}
 
 
 async def test_record_for_unknown_match_raises(
@@ -150,6 +152,19 @@ async def test_free_failure_is_retried(decisions: SqlAlchemyJudgeDecisionLog, ma
     await _record(decisions, match, UNAVAILABLE)
 
     assert await _attempted(decisions, match) is False
+
+
+async def test_rejected_request_is_not_an_attempt_and_can_repeat(
+    decisions: SqlAlchemyJudgeDecisionLog,
+    session: AsyncSession,
+    match: Match,
+) -> None:
+    await _record(decisions, match, REJECTED)
+    await _record(decisions, match, REJECTED)
+    await session.flush()
+
+    assert await _attempted(decisions, match) is False
+    assert await _count(session) == 2
 
 
 @pytest.mark.parametrize(

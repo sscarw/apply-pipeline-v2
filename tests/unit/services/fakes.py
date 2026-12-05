@@ -158,7 +158,7 @@ class FakeDecisions:
             and decision.profile_version == profile_version
             and decision.verdict.prompt_version == prompt_version
             and decision.vacancy_hash == vacancy_hash
-            and decision.verdict.failure is not JudgeFailure.UNAVAILABLE
+            and decision.verdict.failure in (None, JudgeFailure.INVALID_OUTPUT)
             for decision in self._store.decisions
         )
 

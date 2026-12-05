@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
@@ -18,6 +18,7 @@ from apply_pipeline.adapters.llm.judge_graph import (
     build_judge_graph,
     route_after_call,
 )
+from apply_pipeline.adapters.llm.models import is_availability_error
 from apply_pipeline.adapters.llm.schemas import JudgeOutput
 from apply_pipeline.domain.criteria import CriterionResult, CriterionStatus
 from apply_pipeline.domain.judge import JudgeFailure, JudgeVerdict
@@ -65,6 +66,26 @@ def _down(name: str) -> FunctionModel:
         raise ModelAPIError(name, "503 Service Unavailable")
 
     return FunctionModel(fail, model_name=name)
+
+
+def _http_error(status: int, name: str, calls: list[str] | None = None) -> FunctionModel:
+    def fail(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if calls is not None:
+            calls.append(name)
+        raise ModelHTTPError(status, name)
+
+    return FunctionModel(fail, model_name=name)
+
+
+def _counted(model: FunctionModel, calls: list[str]) -> FunctionModel:
+    inner = model.function
+    assert inner is not None
+
+    def counting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(model.model_name)
+        return inner(messages, info)  # type: ignore[return-value]
+
+    return FunctionModel(counting, model_name=model.model_name)
 
 
 def _invalid(name: str = "gpt-4.1-mini") -> FunctionModel:
@@ -248,6 +269,120 @@ async def test_billed_answer_then_outage_is_still_invalid_output(
 
     # The run ends with an outage, but one answer was already paid for:
     # retrying it automatically would spend money again.
+    assert verdict.failure is JudgeFailure.INVALID_OUTPUT
+    assert verdict.usage is not None
+    assert verdict.usage.input_tokens == 1500
+
+
+async def test_single_model_rejecting_our_request_is_rejected(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    verdict = await _verdict(_http_error(400, "gpt-6-luna"), vacancy, profile)
+
+    assert verdict.failure is JudgeFailure.REJECTED
+    assert verdict.fail_open is True
+    assert verdict.usage is None
+    assert verdict.results == ()
+
+
+async def test_rate_limit_on_single_model_is_unavailable(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    verdict = await _verdict(_http_error(429, "gpt-6-luna"), vacancy, profile)
+
+    assert verdict.failure is JudgeFailure.UNAVAILABLE
+    assert verdict.usage is None
+
+
+async def test_503_from_both_models_is_unavailable(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    model = FallbackModel(
+        _http_error(503, "gpt-6-luna"),
+        _http_error(503, "gpt-5.6-luna"),
+        fallback_on=is_availability_error,
+    )
+
+    verdict = await _verdict(model, vacancy, profile)
+
+    assert verdict.failure is JudgeFailure.UNAVAILABLE
+    assert verdict.usage is None
+
+
+async def test_primary_400_does_not_reach_the_fallback(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    calls: list[str] = []
+    model = FallbackModel(
+        _http_error(400, "gpt-6-luna", calls),
+        _counted(_responding(VALID_ANSWERS, name="gpt-5.6-luna"), calls),
+        fallback_on=is_availability_error,
+    )
+
+    verdict = await _verdict(model, vacancy, profile)
+
+    assert verdict.failure is JudgeFailure.REJECTED
+    assert verdict.usage is None
+    assert calls == ["gpt-6-luna"]
+
+
+async def test_primary_503_switches_to_the_fallback(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    model = FallbackModel(
+        _http_error(503, "gpt-6-luna"),
+        _responding(VALID_ANSWERS, name="gpt-5.6-luna"),
+        fallback_on=is_availability_error,
+    )
+
+    verdict = await _verdict(model, vacancy, profile)
+
+    assert verdict.failure is None
+    assert verdict.usage is not None
+    assert verdict.usage.model_name == "gpt-5.6-luna"
+
+
+async def test_primary_503_then_fallback_400_is_rejected(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    model = FallbackModel(
+        _http_error(503, "gpt-6-luna"),
+        _http_error(400, "gpt-5.6-luna"),
+        fallback_on=is_availability_error,
+    )
+
+    verdict = await _verdict(model, vacancy, profile)
+
+    assert verdict.failure is JudgeFailure.REJECTED
+    assert verdict.usage is None
+
+
+async def test_billed_invalid_answer_then_400_is_still_invalid_output(
+    vacancy: Vacancy,
+    profile: CandidateProfile,
+) -> None:
+    calls = 0
+    invalid = _invalid()
+
+    def invalid_then_400(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert invalid.function is not None
+            return invalid.function(messages, info)  # type: ignore[return-value]
+        raise ModelHTTPError(400, "gpt-4.1-mini")
+
+    model = FunctionModel(invalid_then_400, model_name="gpt-4.1-mini")
+
+    verdict = await _verdict(model, vacancy, profile)
+
+    # Money was already spent, so it is logged as billed, not as a free rejection.
     assert verdict.failure is JudgeFailure.INVALID_OUTPUT
     assert verdict.usage is not None
     assert verdict.usage.input_tokens == 1500
