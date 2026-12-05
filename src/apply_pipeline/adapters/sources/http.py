@@ -9,6 +9,7 @@ no disguises.
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from typing import IO
 
 import httpx
 
@@ -81,20 +82,29 @@ class PoliteHttp:
                 last_problem = response
                 continue
 
-            if _is_challenge(response):
-                raise SourceBlockedError(url, "captcha challenge")
-
-            if response.status_code in BLOCKING_STATUSES:
-                raise SourceBlockedError(url, f"HTTP {response.status_code}")
-
-            if response.status_code >= SERVER_ERROR:
-                last_problem = f"HTTP {response.status_code}"
+            problem = _retryable_problem(url, response)
+            if problem is not None:
+                last_problem = problem
                 continue
 
-            if response.status_code >= httpx.codes.BAD_REQUEST:
-                raise SourceFetchError(url, f"HTTP {response.status_code}")
-
             return response
+
+        raise SourceFetchError(url, last_problem)
+
+    async def download(self, url: str, destination: IO[bytes], *, max_bytes: int) -> None:
+        """Stream a large file (2xx only) into `destination`, which is emptied first.
+
+        Same pause, refusal and retry rules as `get`. Raises SourceFetchError for a
+        redirect, a missing file, a file over `max_bytes`, or repeated failures.
+        """
+        last_problem = ""
+        for _attempt in range(self._retries + 1):
+            destination.seek(0)
+            destination.truncate()
+            problem = await self._download_once(url, destination, max_bytes)
+            if problem is None:
+                return
+            last_problem = problem
 
         raise SourceFetchError(url, last_problem)
 
@@ -102,17 +112,63 @@ class PoliteHttp:
         """One request after the pause; a transport error comes back as its text."""
         host = httpx.URL(url).host
         async with self._lock:
-            last = self._last_request.get(host)
-            if last is not None:
-                wait = self._delay - (self._clock() - last)
-                if wait > 0:
-                    await self._sleep(wait)
+            await self._pause(host)
             try:
                 return await self._client.get(url)
             except httpx.TransportError as error:
                 return f"{type(error).__name__}: {error}"
             finally:
                 self._last_request[host] = self._clock()
+
+    async def _download_once(self, url: str, destination: IO[bytes], max_bytes: int) -> str | None:
+        """One streamed request after the pause; returns a retryable problem or None."""
+        host = httpx.URL(url).host
+        async with self._lock:
+            await self._pause(host)
+            try:
+                async with self._client.stream("GET", url) as response:
+                    problem = _retryable_problem(url, response)
+                    if problem is not None:
+                        return problem
+                    if response.is_redirect:
+                        location = response.headers.get("location")
+                        raise SourceFetchError(url, f"unexpected redirect to {location}")
+
+                    size = 0
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise SourceFetchError(url, f"larger than {max_bytes} bytes")
+                        destination.write(chunk)
+            except httpx.TransportError as error:
+                return f"{type(error).__name__}: {error}"
+            finally:
+                self._last_request[host] = self._clock()
+        return None
+
+    async def _pause(self, host: str) -> None:
+        last = self._last_request.get(host)
+        if last is not None:
+            wait = self._delay - (self._clock() - last)
+            if wait > 0:
+                await self._sleep(wait)
+
+
+def _retryable_problem(url: str, response: httpx.Response) -> str | None:
+    """None for 2xx/3xx, the problem text for a 5xx; raises for refusals and other 4xx."""
+    if _is_challenge(response):
+        raise SourceBlockedError(url, "captcha challenge")
+
+    if response.status_code in BLOCKING_STATUSES:
+        raise SourceBlockedError(url, f"HTTP {response.status_code}")
+
+    if response.status_code >= SERVER_ERROR:
+        return f"HTTP {response.status_code}"
+
+    if response.status_code >= httpx.codes.BAD_REQUEST:
+        raise SourceFetchError(url, f"HTTP {response.status_code}")
+
+    return None
 
 
 def _is_challenge(response: httpx.Response) -> bool:

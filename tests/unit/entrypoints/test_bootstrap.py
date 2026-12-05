@@ -59,6 +59,7 @@ async def test_sources_are_wired_with_an_honest_client() -> None:
             Source.DOU,
             Source.HAPPY_MONDAY,
             Source.REMOTE_OK,
+            Source.DCZ,
         ]
         assert (
             container.http_client.headers["User-Agent"]

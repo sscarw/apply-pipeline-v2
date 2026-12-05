@@ -13,6 +13,7 @@ from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
 from apply_pipeline.adapters.llm.judge_agent import build_judge_agent
 from apply_pipeline.adapters.llm.judge_graph import LangGraphVacancyJudge, build_judge_graph
 from apply_pipeline.adapters.llm.models import build_judge_model
+from apply_pipeline.adapters.sources.dcz import DczSource
 from apply_pipeline.adapters.sources.djinni import DjinniSource
 from apply_pipeline.adapters.sources.dou import DouSource
 from apply_pipeline.adapters.sources.happymonday import HappyMondaySource
@@ -87,6 +88,14 @@ def build_container(settings: Settings) -> Container:
             http,
             api_url=settings.remote_ok_api_url,
             tags=settings.remote_ok_tags,
+        ),
+        Source.DCZ: DczSource(
+            http,
+            dataset_url=settings.dcz_dataset_url,
+            keywords=settings.dcz_keywords,
+            max_age_days=settings.dcz_max_age_days,
+            max_bytes=settings.dcz_max_bytes,
+            clock=utc_now,
         ),
     }
     # In the order of `Source`, whatever the order in the setting.

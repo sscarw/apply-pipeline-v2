@@ -31,6 +31,7 @@ class Settings(BaseSettings):
         Source.DOU,
         Source.HAPPY_MONDAY,
         Source.REMOTE_OK,
+        Source.DCZ,
     ]
     djinni_search_urls: list[str] = [
         "https://djinni.co/jobs/?primary_keyword=Python&exp_level=no_exp&exp_level=1y",
@@ -69,6 +70,15 @@ class Settings(BaseSettings):
     # One request returns ~100 recent vacancies; empty tags keep them all.
     remote_ok_api_url: str = "https://remoteok.com/api"
     remote_ok_tags: list[str] = []
+    # State Employment Service open data: one ~117 MB XML a day with ~33 000 vacancies
+    # of every profession. Until per-user filters exist (D8.3), keep only titles with
+    # these words; an empty list keeps everything.
+    dcz_dataset_url: str = (
+        "https://data.gov.ua/api/3/action/package_show?id=a95174b2-ff4b-43f8-bee2-a89d3a258215"
+    )
+    dcz_keywords: list[str] = ["програміст", "розробник", "тестувальник", "python", "data"]
+    dcz_max_age_days: int = 7
+    dcz_max_bytes: int = 300_000_000
 
     model_config = SettingsConfigDict(
         env_file=".env",

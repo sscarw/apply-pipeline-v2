@@ -11,6 +11,7 @@ class Source(StrEnum):
     ROBOTA_UA = "robota_ua"
     HAPPY_MONDAY = "happy_monday"
     REMOTE_OK = "remote_ok"
+    DCZ = "dcz"
 
 
 class MatchStatus(StrEnum):

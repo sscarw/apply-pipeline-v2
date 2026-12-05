@@ -1,0 +1,28 @@
+{
+ "success": true,
+ "result": {
+  "id": "a95174b2-ff4b-43f8-bee2-a89d3a258215",
+  "name": "0000000",
+  "title": "6. Перелік актуальних вакансій станом на дату",
+  "resources": [
+   {
+    "id": "cd2b9275-5272-4cf2-9e49-6fadbbbba35a",
+    "name": "Перелік актуальних вакансій на 12.11.2026",
+    "format": "XML",
+    "url": "https://data.gov.ua/dataset/a95174b2-ff4b-43f8-bee2-a89d3a258215/resource/cd2b9275-5272-4cf2-9e49-6fadbbbba35a/download/dczvac20261112164845795.xml",
+    "created": "2026-11-12T14:58:44.725502",
+    "last_modified": "2026-11-12T14:58:41.847719",
+    "size": 117673874
+   },
+   {
+    "id": "8caaa2ee-3af8-46a6-9d76-5c64a5ea2688",
+    "name": "Перелік актуальних вакансій на 13.11.2026",
+    "format": "XML",
+    "url": "https://data.gov.ua/dataset/a95174b2-ff4b-43f8-bee2-a89d3a258215/resource/8caaa2ee-3af8-46a6-9d76-5c64a5ea2688/download/dczvac20261113100818120.xml",
+    "created": "2026-11-13T08:22:32.869066",
+    "last_modified": "2026-11-13T08:22:29.172191",
+    "size": 117468097
+   }
+  ]
+ }
+}

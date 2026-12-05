@@ -1,3 +1,4 @@
+import io
 from collections.abc import Callable
 
 import httpx
@@ -151,3 +152,57 @@ async def test_client_sends_honest_user_agent_and_keeps_redirects() -> None:
         assert client.follow_redirects is False
     finally:
         await client.aclose()
+
+
+async def test_download_streams_into_the_file() -> None:
+    time = FakeTime()
+    file = io.BytesIO(b"left from an earlier attempt")
+
+    await _polite(_status(200), time).download("https://data.gov.ua/f.xml", file, max_bytes=100)
+
+    assert file.getvalue() == b"body"
+
+
+async def test_download_is_spaced_like_get() -> None:
+    time = FakeTime()
+    http = _polite(_status(200), time)
+
+    await http.get("https://data.gov.ua/api")
+    await http.download("https://data.gov.ua/f.xml", io.BytesIO(), max_bytes=100)
+
+    assert time.sleeps == [4.0]
+
+
+async def test_download_retries_a_server_error_from_a_clean_file() -> None:
+    time = FakeTime()
+    answers = iter([httpx.Response(503, text="oops"), httpx.Response(200, text="data")])
+    file = io.BytesIO()
+
+    await _polite(lambda request: next(answers), time).download(
+        "https://data.gov.ua/f.xml", file, max_bytes=100
+    )
+
+    assert file.getvalue() == b"data"
+
+
+async def test_download_over_the_limit_fails() -> None:
+    with pytest.raises(SourceFetchError, match="larger than 3 bytes"):
+        await _polite(_status(200), FakeTime()).download(
+            "https://data.gov.ua/f.xml", io.BytesIO(), max_bytes=3
+        )
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (httpx.Response(403), SourceBlockedError),
+        (httpx.Response(404), SourceFetchError),
+        (httpx.Response(302, headers={"location": "https://x.org/"}), SourceFetchError),
+    ],
+    ids=["refused", "missing", "redirect"],
+)
+async def test_download_failures(response: httpx.Response, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        await _polite(lambda request: response, FakeTime()).download(
+            "https://data.gov.ua/f.xml", io.BytesIO(), max_bytes=100
+        )
