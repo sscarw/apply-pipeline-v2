@@ -2,7 +2,8 @@
 
 Every match goes through three phases:
 
-1. read what to judge in one short transaction;
+1. read what to judge in one short transaction; a match that fails a quick filter
+   (see `prefilter`) is filtered out right there, without a judge call;
 2. call the LLM with no transaction open (a call takes seconds, and an open
    transaction would hold a pooled connection all that time);
 3. write the decision and the score in a new short transaction, committed per match,
@@ -22,7 +23,8 @@ from apply_pipeline.domain.judge import JudgeFailure
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.ports import UnitOfWork, VacancyJudge
-from apply_pipeline.domain.scoring import score_match
+from apply_pipeline.domain.prefilter import quick_filter
+from apply_pipeline.domain.scoring import MatchScore, score_match
 from apply_pipeline.domain.transitions import MatchStatus
 
 
@@ -36,6 +38,8 @@ class JudgingReport:
     rejected: int = 0
     invalid_output: int = 0
     skipped: int = 0
+    # Dropped by a quick filter before the judge: no call, no cost.
+    prefiltered: int = 0
     stopped_early: bool = False
 
 
@@ -62,6 +66,7 @@ class JudgingService:
             raise ValueError("limit must be at least 1")
 
         judged = filtered_out = unavailable = rejected = invalid_output = skipped = 0
+        prefiltered = 0
         stopped_early = False
 
         # Phase 1: read. Domain objects are plain dataclasses, so they stay usable
@@ -91,6 +96,16 @@ class JudgingService:
                     # The foreign key makes this impossible; fail loudly if it happens.
                     raise NotFoundError("vacancy", match.vacancy_key)
 
+                failed_filters = quick_filter(vacancy, profile)
+                if failed_filters:
+                    blocked = MatchScore(
+                        value=0, blocked_by=failed_filters, scored_count=0, unknown_count=0
+                    )
+                    match.record_score(blocked, profile_version=profile.version, now=self._clock())
+                    await uow.matches.save(match)
+                    prefiltered += 1
+                    continue
+
                 if await uow.decisions.was_attempted(
                     match,
                     profile_version=profile.version,
@@ -101,6 +116,10 @@ class JudgingService:
                     continue
 
                 work.append(_Work(match, vacancy))
+
+            # Quick-filter results are final: keep them even if a judge call below fails.
+            if prefiltered:
+                await uow.commit()
 
         for item in work:
             # Phase 2: the LLM call, with no transaction open.
@@ -169,5 +188,6 @@ class JudgingService:
             rejected=rejected,
             invalid_output=invalid_output,
             skipped=skipped,
+            prefiltered=prefiltered,
             stopped_early=stopped_early,
         )

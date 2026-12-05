@@ -405,3 +405,32 @@ async def test_missing_vacancy_fails_loudly() -> None:
         await world.run()
 
     assert exc_info.value.entity == "vacancy"
+
+
+async def test_quick_filter_drops_a_match_without_calling_the_judge() -> None:
+    world = World({"djinni:1": _passing, "djinni:2": _passing})
+    world.store.vacancies["djinni:2"] = replace(_vacancy("2"), location="Remote, US Only")
+
+    report = await world.run()
+
+    assert report == JudgingReport(judged=1, prefiltered=1)
+    assert [key for key, _language in world.judge.calls] == ["djinni:1"]
+    dropped = world.store.match(USER_ID, "djinni:2")
+    assert dropped.status is MatchStatus.FILTERED_OUT
+    assert dropped.score is not None
+    assert dropped.score.blocked_by == ("filter:region",)
+    assert dropped.profile_version == 1
+    assert [decision.vacancy_key for decision in world.store.decisions] == ["djinni:1"]
+
+
+async def test_quick_filter_result_survives_a_judge_crash() -> None:
+    def boom() -> JudgeVerdict:
+        raise RuntimeError("bug in the judge")
+
+    world = World({"djinni:1": boom, "djinni:2": _passing})
+    world.store.vacancies["djinni:2"] = replace(_vacancy("2"), title="Senior Python Engineer")
+
+    with pytest.raises(RuntimeError):
+        await world.run()
+
+    assert world.status("2") is MatchStatus.FILTERED_OUT
