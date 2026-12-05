@@ -331,3 +331,70 @@ async def test_deleting_vacancy_removes_its_matches(
     assert await matches.get(user.id, key) is None
     assert await _count(session, MatchRow) == 0
     assert await _count(session, MatchStatusChangeRow) == 0
+
+
+async def test_changed_vacancy_marks_judged_matches_but_not_new_ones(
+    matches: SqlAlchemyMatchRepository,
+    users: SqlAlchemyUserRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    other = make_user("olha@example.com")
+    await users.add(other)
+    key, other_key = await add_vacancies("1", "2")
+    judged = make_match(user.id, key)
+    await matches.add_if_absent(judged)
+    await matches.add_if_absent(make_match(other.id, key))
+    await matches.add_if_absent(make_match(user.id, other_key))
+    judged.change_status(MatchStatus.JUDGED, now=DAY_2)
+    await matches.save(judged)
+    await matches.get(user.id, key)  # loaded rows must see the change too
+
+    marked = await matches.mark_vacancy_changed(key, changed_at=DAY_3)
+
+    assert marked == 1
+    stored = await matches.get(user.id, key)
+    assert stored is not None
+    assert stored.vacancy_changed_at == DAY_3
+    await reload(session)
+    for user_id, vacancy_key in ((other.id, key), (user.id, other_key)):
+        untouched = await matches.get(user_id, vacancy_key)
+        assert untouched is not None
+        assert untouched.vacancy_changed_at is None
+
+
+async def test_marking_an_unknown_vacancy_marks_nothing(
+    matches: SqlAlchemyMatchRepository,
+) -> None:
+    assert await matches.mark_vacancy_changed("djinni:404", changed_at=DAY_3) == 0
+
+
+async def test_changed_badge_round_trips_through_save(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    [key] = await add_vacancies("1")
+    match = make_match(user.id, key)
+    await matches.add_if_absent(match)
+    match.vacancy_changed_at = DAY_2
+    await matches.save(match)
+    await reload(session)
+
+    stored = await matches.get(user.id, key)
+
+    assert stored is not None
+    assert stored.vacancy_changed_at == DAY_2
+
+
+async def test_new_match_with_a_changed_badge_cannot_be_added(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    user: User,
+) -> None:
+    [key] = await add_vacancies("1")
+
+    with pytest.raises(InvalidMatchError):
+        await matches.add_if_absent(make_match(user.id, key, vacancy_changed_at=DAY_2))

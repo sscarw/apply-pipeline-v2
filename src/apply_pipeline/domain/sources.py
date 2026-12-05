@@ -1,4 +1,4 @@
-"""What one collection run from a vacancy source returned, and what one link gave."""
+"""What a collection run returned, what one link gave, and what storing a vacancy did."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -66,3 +66,14 @@ class LinkResult:
     @classmethod
     def failed(cls, problem: LinkProblem, detail: str) -> "LinkResult":
         return cls(problem=problem, detail=detail)
+
+
+class UpsertOutcome(StrEnum):
+    """What storing one collected vacancy did."""
+
+    # A vacancy we had never seen: users get a new match for it.
+    INSERTED = "inserted"
+    # Seen before with the same text: only the "last seen" time moves.
+    UNCHANGED = "unchanged"
+    # Seen before with a different text: stored again, judged matches are marked changed.
+    UPDATED = "updated"

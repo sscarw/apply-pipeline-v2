@@ -1,10 +1,13 @@
+from datetime import UTC, datetime
+
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apply_pipeline.adapters.db.repositories.vacancies import SqlAlchemyVacancyRepository
 from apply_pipeline.adapters.db.tables import VacancyRow
 from apply_pipeline.domain.errors import InvalidVacancyError
+from apply_pipeline.domain.sources import UpsertOutcome
 from apply_pipeline.domain.transitions import Source
 
 from .factories import make_vacancy, reload
@@ -68,3 +71,106 @@ async def test_get_unknown_returns_none(vacancies: SqlAlchemyVacancyRepository) 
 async def test_get_invalid_key_raises(vacancies: SqlAlchemyVacancyRepository) -> None:
     with pytest.raises(InvalidVacancyError):
         await vacancies.get("linkedin:1")
+
+
+SEEN = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+SEEN_LATER = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
+
+
+async def _row(session: AsyncSession, external_id: str = "847958") -> VacancyRow:
+    await reload(session)
+    row = await session.scalar(select(VacancyRow).where(VacancyRow.external_id == external_id))
+    assert row is not None
+    return row
+
+
+async def test_upsert_inserts_a_new_vacancy_with_its_hash(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    vacancy = make_vacancy()
+
+    assert await vacancies.upsert(vacancy, seen_at=SEEN) is UpsertOutcome.INSERTED
+
+    row = await _row(session)
+    assert row.content_hash == vacancy.content_hash
+    assert row.last_seen_at == SEEN
+    assert row.archived_at is None
+
+
+async def test_upsert_of_the_same_text_only_moves_last_seen(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN)
+
+    outcome = await vacancies.upsert(make_vacancy(), seen_at=SEEN_LATER)
+
+    assert outcome is UpsertOutcome.UNCHANGED
+    assert (await _row(session)).last_seen_at == SEEN_LATER
+    assert await _count(session) == 1
+
+
+async def test_upsert_of_a_changed_text_overwrites_the_vacancy(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN)
+    changed = make_vacancy(title="Senior Python Engineer", salary_text="$3000")
+
+    outcome = await vacancies.upsert(changed, seen_at=SEEN_LATER)
+
+    assert outcome is UpsertOutcome.UPDATED
+    row = await _row(session)
+    assert (row.title, row.salary_text) == ("Senior Python Engineer", "$3000")
+    assert row.content_hash == changed.content_hash
+    assert row.last_seen_at == SEEN_LATER
+
+
+async def test_upsert_ignores_fields_outside_the_hash(
+    vacancies: SqlAlchemyVacancyRepository,
+) -> None:
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN)
+    moved = make_vacancy(url="https://djinni.co/jobs/847958-renamed/")
+
+    assert await vacancies.upsert(moved, seen_at=SEEN_LATER) is UpsertOutcome.UNCHANGED
+
+
+async def test_upsert_fills_the_hash_of_an_old_row_without_reporting_a_change(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.add_if_absent(make_vacancy(title="Stored before ingest"))
+    await session.execute(update(VacancyRow).values(content_hash=None))
+    vacancy = make_vacancy()
+
+    assert await vacancies.upsert(vacancy, seen_at=SEEN) is UpsertOutcome.UNCHANGED
+
+    row = await _row(session)
+    assert row.content_hash == vacancy.content_hash
+    assert row.title == "Python Engineer"
+
+
+async def test_upsert_brings_an_archived_vacancy_back(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN)
+    await session.execute(update(VacancyRow).values(archived_at=SEEN))
+
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN_LATER)
+
+    assert (await _row(session)).archived_at is None
+
+
+async def test_upsert_sees_changes_made_after_the_row_was_loaded(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy(), seen_at=SEEN)
+    await vacancies.get("djinni:847958")  # loads the row into the session
+    await session.execute(update(VacancyRow).values(content_hash="0" * 64))
+
+    outcome = await vacancies.upsert(make_vacancy(), seen_at=SEEN_LATER)
+
+    assert outcome is UpsertOutcome.UPDATED

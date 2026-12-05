@@ -1,6 +1,6 @@
 """Collect vacancies from every configured source and print what came back.
 
-Nothing is stored yet (that is the ingest step, Day 8.2). Takes several minutes:
+Nothing is stored (scripts/ingest.py stores). Takes several minutes:
 the sources are read politely, one request per host every few seconds, and work.ua
 and robota.ua need one request per vacancy. Only ENABLED_SOURCES are read; name some
 of them to read only those:

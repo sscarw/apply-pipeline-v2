@@ -25,6 +25,7 @@ from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
 from apply_pipeline.domain.ports import UnitOfWork, VacancyLinkReader, VacancySource
 from apply_pipeline.domain.transitions import Source
+from apply_pipeline.services.ingest import IngestService
 from apply_pipeline.services.judging import JudgingService
 
 
@@ -37,6 +38,7 @@ class Container:
     engine: AsyncEngine
     uow_factory: Callable[[], UnitOfWork]
     judging: JudgingService
+    ingest: IngestService
     http_client: httpx.AsyncClient
     sources: tuple[VacancySource, ...]
     link_reader: VacancyLinkReader
@@ -116,6 +118,7 @@ def build_container(settings: Settings) -> Container:
         engine=engine,
         uow_factory=uow_factory,
         judging=judging,
+        ingest=IngestService(uow_factory, sources, clock=utc_now),
         http_client=http_client,
         sources=sources,
         link_reader=link_reader,

@@ -1,4 +1,4 @@
-"""In-memory fakes for the judging service: a unit of work and a judge.
+"""In-memory fakes for the services: a unit of work, a judge and a vacancy source.
 
 Writes are staged and applied only on commit, like a real transaction, so the
 tests can see what a crash before commit would lose.
@@ -6,7 +6,7 @@ tests can see what a crash before commit would lose.
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from types import TracebackType
@@ -24,7 +24,8 @@ from apply_pipeline.domain.ports import (
     VacancyRepository,
 )
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.transitions import MatchStatus
+from apply_pipeline.domain.sources import SourceBatch, UpsertOutcome
+from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
 
@@ -44,6 +45,7 @@ class Store:
     vacancies: dict[str, Vacancy] = field(default_factory=dict)
     matches: dict[tuple[UUID, str], Match] = field(default_factory=dict)
     decisions: list[Decision] = field(default_factory=list)
+    last_seen: dict[str, datetime] = field(default_factory=dict)
     open_transactions: int = 0
     commits: int = 0
 
@@ -58,11 +60,30 @@ Staged = list[Callable[[], None]]
 
 
 class FakeVacancies:
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, staged: Staged) -> None:
         self._store = store
+        self._staged = staged
 
     async def add_if_absent(self, vacancy: Vacancy) -> bool:
         raise NotImplementedError
+
+    async def upsert(self, vacancy: Vacancy, *, seen_at: datetime) -> UpsertOutcome:
+        stored = self._store.vacancies.get(vacancy.key)
+        if stored is None:
+            outcome = UpsertOutcome.INSERTED
+        elif stored.content_hash == vacancy.content_hash:
+            outcome = UpsertOutcome.UNCHANGED
+        else:
+            outcome = UpsertOutcome.UPDATED
+
+        saved = deepcopy(vacancy)
+
+        def write() -> None:
+            self._store.vacancies[saved.key] = saved
+            self._store.last_seen[saved.key] = seen_at
+
+        self._staged.append(write)
+        return outcome
 
     async def get(self, key: str) -> Vacancy | None:
         return self._store.vacancies.get(key)
@@ -80,6 +101,10 @@ class FakeUsers:
 
     async def get_by_email(self, email: str) -> User | None:
         raise NotImplementedError
+
+    async def list_active(self) -> list[User]:
+        users = sorted(self._store.users.values(), key=lambda user: (user.created_at, user.id))
+        return [deepcopy(user) for user in users if user.is_active]
 
 
 class FakeProfiles:
@@ -102,7 +127,11 @@ class FakeMatches:
         self._staged = staged
 
     async def add_if_absent(self, match: Match) -> bool:
-        raise NotImplementedError
+        if (match.user_id, match.vacancy_key) in self._store.matches:
+            return False
+        saved = deepcopy(match)
+        self._staged.append(lambda: self._store.add_match(saved))
+        return True
 
     async def get(self, user_id: UUID, vacancy_key: str) -> Match | None:
         # A copy, like a fresh load: changes reach the store only through save + commit.
@@ -126,6 +155,20 @@ class FakeMatches:
             if owner == user_id and match.status is status
         ]
         return found[:limit]
+
+    async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
+        marked = [
+            replace(match, vacancy_changed_at=changed_at)
+            for (_, key), match in self._store.matches.items()
+            if key == vacancy_key and match.status is not MatchStatus.NEW
+        ]
+
+        def write() -> None:
+            for match in marked:
+                self._store.add_match(match)
+
+        self._staged.append(write)
+        return len(marked)
 
 
 class FakeDecisions:
@@ -177,7 +220,7 @@ class FakeUnitOfWork:
     def __init__(self, store: Store) -> None:
         self._store = store
         self._staged: Staged = []
-        self.vacancies = FakeVacancies(store)
+        self.vacancies = FakeVacancies(store, self._staged)
         self.users = FakeUsers(store)
         self.profiles = FakeProfiles(store)
         self.matches = FakeMatches(store, self._staged)
@@ -233,3 +276,20 @@ class FakeJudge:
         self.open_during_calls.append(self._store.open_transactions)
         answer = self._answers[vacancy.key]
         return answer() if callable(answer) else answer
+
+
+class FakeSource:
+    """A vacancy source that returns a prepared batch and notes open transactions."""
+
+    def __init__(self, store: Store, batch: SourceBatch) -> None:
+        self._store = store
+        self.batch = batch
+        self.open_during_fetch: list[int] = []
+
+    @property
+    def source(self) -> Source:
+        return self.batch.source
+
+    async def fetch(self) -> SourceBatch:
+        self.open_during_fetch.append(self._store.open_transactions)
+        return self.batch

@@ -300,6 +300,7 @@ def row_to_match(row: MatchRow) -> Match:
         history=history,
         score=score,
         profile_version=row.profile_version,
+        vacancy_changed_at=row.vacancy_changed_at,
     )
 
 
@@ -320,6 +321,7 @@ def apply_match_to_row(
 ) -> None:
     row.status = match.status.value
     row.profile_version = match.profile_version
+    row.vacancy_changed_at = match.vacancy_changed_at
 
     if match.score is None:
         row.score_value = None

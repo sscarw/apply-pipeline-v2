@@ -8,7 +8,7 @@ from apply_pipeline.domain.judge import JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.sources import LinkResult, SourceBatch
+from apply_pipeline.domain.sources import LinkResult, SourceBatch, UpsertOutcome
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
@@ -86,6 +86,14 @@ class VacancyRepository(Protocol):
         """Insert the vacancy if it does not already exist."""
         ...
 
+    async def upsert(self, vacancy: Vacancy, *, seen_at: datetime) -> UpsertOutcome:
+        """Store a collected vacancy and record that it was seen at `seen_at`.
+
+        A stored vacancy is overwritten only when its `content_hash` differs. Seeing
+        an archived vacancy again brings it back.
+        """
+        ...
+
     async def get(self, key: str) -> Vacancy | None:
         """Return a vacancy by its natural key, or None if it does not exist."""
         ...
@@ -108,6 +116,10 @@ class UserRepository(Protocol):
 
     async def get_by_email(self, email: str) -> User | None:
         """Return a user by normalized email, or None if it does not exist."""
+        ...
+
+    async def list_active(self) -> list[User]:
+        """Return every active user, oldest first."""
         ...
 
 
@@ -179,6 +191,14 @@ class MatchRepository(Protocol):
         limit: int,
     ) -> list[Match]:
         """Return matches for a user and status, with best scores first."""
+        ...
+
+    async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
+        """Mark every match of the vacancy that is past `new` as changed.
+
+        `new` matches are skipped: they have not been judged yet, so the judge will
+        read the new text anyway. Returns how many matches were marked.
+        """
         ...
 
 

@@ -1,6 +1,7 @@
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -57,6 +58,7 @@ class SqlAlchemyMatchRepository:
             or match.history
             or match.score
             or match.profile_version is not None
+            or match.vacancy_changed_at is not None
         ):
             raise InvalidMatchError("Only a new match without history or score can be added.")
 
@@ -164,3 +166,24 @@ class SqlAlchemyMatchRepository:
         rows = result.scalars().all()
 
         return [row_to_match(row) for row in rows]
+
+    async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
+        vacancy_id = await self._vacancy_id(vacancy_key)
+
+        if vacancy_id is None:
+            return 0
+
+        statement = (
+            update(MatchRow)
+            .where(
+                MatchRow.vacancy_id == vacancy_id,
+                MatchRow.status != MatchStatus.NEW.value,
+            )
+            .values(vacancy_changed_at=changed_at)
+            # Rows already loaded in the session get the new value too.
+            .execution_options(synchronize_session="fetch")
+        )
+
+        result = await self._session.execute(statement)
+
+        return int(getattr(result, "rowcount", 0) or 0)

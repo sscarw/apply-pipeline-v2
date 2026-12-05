@@ -1,3 +1,6 @@
+from datetime import datetime
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +11,21 @@ from apply_pipeline.domain.models import (
     Vacancy,
     split_vacancy_key,
 )
+from apply_pipeline.domain.sources import UpsertOutcome
+
+
+def _content(vacancy: Vacancy) -> dict[str, Any]:
+    """The columns that come from the vacancy itself; overwritten when its text changes."""
+    return {
+        "url": vacancy.url,
+        "title": vacancy.title,
+        "company": vacancy.company,
+        "description": vacancy.description,
+        "published_at": vacancy.published_at,
+        "location": vacancy.location,
+        "salary_text": vacancy.salary_text,
+        "content_hash": vacancy.content_hash,
+    }
 
 
 class SqlAlchemyVacancyRepository:
@@ -20,13 +38,7 @@ class SqlAlchemyVacancyRepository:
             .values(
                 source=vacancy.source.value,
                 external_id=vacancy.external_id,
-                url=vacancy.url,
-                title=vacancy.title,
-                company=vacancy.company,
-                description=vacancy.description,
-                published_at=vacancy.published_at,
-                location=vacancy.location,
-                salary_text=vacancy.salary_text,
+                **_content(vacancy),
             )
             .on_conflict_do_nothing(
                 index_elements=[
@@ -40,6 +52,53 @@ class SqlAlchemyVacancyRepository:
         inserted_id = await self._session.scalar(statement)
 
         return inserted_id is not None
+
+    async def upsert(self, vacancy: Vacancy, *, seen_at: datetime) -> UpsertOutcome:
+        inserted_id = await self._session.scalar(
+            insert(VacancyRow)
+            .values(
+                source=vacancy.source.value,
+                external_id=vacancy.external_id,
+                last_seen_at=seen_at,
+                **_content(vacancy),
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    VacancyRow.source,
+                    VacancyRow.external_id,
+                ]
+            )
+            .returning(VacancyRow.id)
+        )
+        if inserted_id is not None:
+            return UpsertOutcome.INSERTED
+
+        # The row exists. Lock it, so two runs storing the same vacancy at once cannot
+        # both decide it changed (D9 adds a lock per run; this keeps the row consistent).
+        row = await self._session.scalar(
+            select(VacancyRow)
+            .where(
+                VacancyRow.source == vacancy.source.value,
+                VacancyRow.external_id == vacancy.external_id,
+            )
+            .with_for_update()
+            # A row already loaded in this session would otherwise keep its old values.
+            .execution_options(populate_existing=True)
+        )
+        if row is None:  # deleted between the two statements
+            raise RuntimeError(f"vacancy {vacancy.key} disappeared while being stored")
+
+        row.last_seen_at = seen_at
+        row.archived_at = None
+
+        if row.content_hash == vacancy.content_hash:
+            return UpsertOutcome.UNCHANGED
+
+        # A row from before ingest has no hash: fill it without calling it a change.
+        outcome = UpsertOutcome.UNCHANGED if row.content_hash is None else UpsertOutcome.UPDATED
+        for column, value in _content(vacancy).items():
+            setattr(row, column, value)
+        return outcome
 
     async def get(self, key: str) -> Vacancy | None:
         source, external_id = split_vacancy_key(key)

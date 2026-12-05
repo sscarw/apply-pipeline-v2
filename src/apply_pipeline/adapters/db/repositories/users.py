@@ -53,3 +53,14 @@ class SqlAlchemyUserRepository:
             return None
 
         return row_to_user(row)
+
+    async def list_active(self) -> list[User]:
+        statement = (
+            select(UserRow)
+            .where(UserRow.is_active.is_(True))
+            .order_by(UserRow.created_at, UserRow.id)
+        )
+
+        result = await self._session.execute(statement)
+
+        return [row_to_user(row) for row in result.scalars()]

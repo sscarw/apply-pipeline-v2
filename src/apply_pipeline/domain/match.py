@@ -29,6 +29,9 @@ class Match:
     history: list[StatusChange] = field(default_factory=list)
     score: MatchScore | None = None
     profile_version: int | None = None
+    # Set when the vacancy text changed after the match was judged: the UI shows a
+    # "vacancy changed" badge, and the score may be out of date until it is re-judged.
+    vacancy_changed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -44,6 +47,10 @@ class Match:
 
         if self.profile_version is not None and self.profile_version < 1:
             raise InvalidMatchError("Profile version must be at least 1.")
+
+        changed_at = self.vacancy_changed_at
+        if changed_at is not None and (changed_at.tzinfo is None or changed_at.utcoffset() is None):
+            raise InvalidMatchError("vacancy_changed_at must be timezone-aware.")
 
     def change_status(
         self,

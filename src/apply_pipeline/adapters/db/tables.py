@@ -72,6 +72,20 @@ class VacancyRow(Base):
     location: Mapped[str | None] = mapped_column(Text)
     salary_text: Mapped[str | None] = mapped_column(Text)
 
+    # Vacancy.content_hash of the stored text. NULL only for rows stored before
+    # ingest existed (D8.2); the next sighting fills it without reporting a change.
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+
+    # The last collection run that returned this vacancy; drives archiving (D8.3).
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    # Set when the vacancy has not been seen for a while; cleared when it reappears.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -227,6 +241,11 @@ class MatchRow(Base):
 
     blocked_by: Mapped[list[str] | None] = mapped_column(
         ARRAY(Text),
+        nullable=True,
+    )
+
+    vacancy_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
         nullable=True,
     )
 

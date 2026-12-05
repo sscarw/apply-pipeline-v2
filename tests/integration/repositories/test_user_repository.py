@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -8,7 +9,7 @@ from apply_pipeline.adapters.db.repositories.users import SqlAlchemyUserReposito
 from apply_pipeline.domain.errors import DuplicateEmailError
 from apply_pipeline.domain.user import Language
 
-from .factories import make_user, reload
+from .factories import CREATED_AT, make_user, reload
 
 
 async def test_round_trip(users: SqlAlchemyUserRepository, session: AsyncSession) -> None:
@@ -86,3 +87,17 @@ async def test_repeated_id_is_not_reported_as_busy_email(
 
     with pytest.raises(IntegrityError):
         await users.add(same_id)
+
+
+async def test_list_active_returns_active_users_oldest_first(
+    users: SqlAlchemyUserRepository,
+) -> None:
+    newer = make_user("newer@example.com", created_at=CREATED_AT + timedelta(days=1))
+    older = make_user("older@example.com")
+    gone = make_user("gone@example.com", is_active=False)
+    for user in (newer, older, gone):
+        await users.add(user)
+
+    active = await users.list_active()
+
+    assert [user.email for user in active] == ["older@example.com", "newer@example.com"]
