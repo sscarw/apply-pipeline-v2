@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from apply_pipeline.adapters.sources.http import PoliteHttp, SourceBlockedError, SourceFetchError
+from apply_pipeline.adapters.sources.salary import format_salary
 from apply_pipeline.adapters.sources.text import clean_text, html_to_text, inner_html_by_id
 from apply_pipeline.domain.errors import InvalidVacancyError
 from apply_pipeline.domain.models import Vacancy
@@ -35,9 +36,6 @@ REQUIREMENT = re.compile(
     r'<span class="glyphicon glyphicon-tick[^"]*glyphicon-large"></span>(.*?)</li>', re.DOTALL
 )
 SKILL = re.compile(r'<li class="[^"]*label-skill[^"]*"><span[^>]*>(.*?)</span></li>', re.DOTALL)
-NUMBER = re.compile(r"\d[\d\s]*")
-CURRENCIES = {"грн": "UAH", "$": "USD", "€": "EUR"}
-MAX_AMOUNTS = 2  # "from" or "from-to"
 # The page shows Kyiv time without an offset.
 WORK_UA_TIMEZONE = ZoneInfo("Europe/Kyiv")
 
@@ -141,11 +139,7 @@ def _salary(page: str) -> str | None:
     if not shown:
         return None
 
-    currency = next((code for sign, code in CURRENCIES.items() if sign in shown), None)
-    amounts = ["".join(number.split()) for number in NUMBER.findall(shown)]
-    if currency is None or not 1 <= len(amounts) <= MAX_AMOUNTS:
-        return shown
-    return f"{'-'.join(amounts)} {currency}/month"
+    return format_salary(shown)
 
 
 class WorkUaSource:

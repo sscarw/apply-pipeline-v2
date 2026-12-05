@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     # Lists come from the environment as JSON, e.g. DOU_FEED_URLS='["https://..."]'.
     # work.ua and robota.ua answer our client with a Cloudflare challenge (checked
     # 2026-12-05); we never try to pass one, so they stay off until a site allows us.
-    enabled_sources: list[Source] = [Source.DJINNI, Source.DOU]
+    enabled_sources: list[Source] = [
+        Source.DJINNI,
+        Source.DOU,
+        Source.HAPPY_MONDAY,
+        Source.REMOTE_OK,
+    ]
     djinni_search_urls: list[str] = [
         "https://djinni.co/jobs/?primary_keyword=Python&exp_level=no_exp&exp_level=1y",
         "https://djinni.co/jobs/?primary_keyword=ML+AI&exp_level=no_exp&exp_level=1y",
@@ -53,6 +58,17 @@ class Settings(BaseSettings):
         "https://api.robota.ua/vacancy/search?keyWords=data+science&sortBy=Date",
     ]
     robota_ua_max_pages: int = 1
+    # Category pages, 10 vacancies each; every vacancy costs one more request.
+    happy_monday_search_urls: list[str] = [
+        "https://happymonday.ua/jobs-search/python-django-developer",
+        "https://happymonday.ua/jobs-search/machine-learning-engineer",
+        "https://happymonday.ua/jobs-search/ai-specialist",
+        "https://happymonday.ua/jobs-search/data-scientist",
+    ]
+    happy_monday_max_pages: int = 1
+    # One request returns ~100 recent vacancies; empty tags keep them all.
+    remote_ok_api_url: str = "https://remoteok.com/api"
+    remote_ok_tags: list[str] = []
 
     model_config = SettingsConfigDict(
         env_file=".env",

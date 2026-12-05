@@ -15,7 +15,9 @@ from apply_pipeline.adapters.llm.judge_graph import LangGraphVacancyJudge, build
 from apply_pipeline.adapters.llm.models import build_judge_model
 from apply_pipeline.adapters.sources.djinni import DjinniSource
 from apply_pipeline.adapters.sources.dou import DouSource
+from apply_pipeline.adapters.sources.happymonday import HappyMondaySource
 from apply_pipeline.adapters.sources.http import PoliteHttp, build_http_client
+from apply_pipeline.adapters.sources.remoteok import RemoteOkSource
 from apply_pipeline.adapters.sources.robota import RobotaUaSource
 from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
@@ -75,6 +77,16 @@ def build_container(settings: Settings) -> Container:
             http,
             search_urls=settings.robota_ua_search_urls,
             max_pages=settings.robota_ua_max_pages,
+        ),
+        Source.HAPPY_MONDAY: HappyMondaySource(
+            http,
+            search_urls=settings.happy_monday_search_urls,
+            max_pages=settings.happy_monday_max_pages,
+        ),
+        Source.REMOTE_OK: RemoteOkSource(
+            http,
+            api_url=settings.remote_ok_api_url,
+            tags=settings.remote_ok_tags,
         ),
     }
     # In the order of `Source`, whatever the order in the setting.

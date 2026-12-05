@@ -46,7 +46,13 @@ def html_to_text(html: str) -> str:
 
 def inner_html_by_id(html: str, element_id: str) -> str | None:
     """The HTML inside the element with this id, nested elements of the same tag included."""
-    start = re.search(rf'<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\bid="{re.escape(element_id)}"[^>]*>', html)
+    return inner_html_by_attribute(html, "id", element_id)
+
+
+def inner_html_by_attribute(html: str, name: str, value: str) -> str | None:
+    """The HTML inside the first element whose attribute `name` equals `value`."""
+    pattern = rf'<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\s{re.escape(name)}="{re.escape(value)}"[^>]*>'
+    start = re.search(pattern, html)
     if start is None:
         return None
 

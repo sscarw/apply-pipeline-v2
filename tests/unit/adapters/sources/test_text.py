@@ -1,6 +1,11 @@
 import pytest
 
-from apply_pipeline.adapters.sources.text import clean_text, html_to_text, inner_html_by_id
+from apply_pipeline.adapters.sources.text import (
+    clean_text,
+    html_to_text,
+    inner_html_by_attribute,
+    inner_html_by_id,
+)
 
 
 def test_paragraphs_and_lists_become_lines() -> None:
@@ -51,3 +56,10 @@ def test_inner_html_includes_nested_elements_of_the_same_tag() -> None:
 def test_inner_html_of_a_missing_or_unclosed_element_is_none() -> None:
     assert inner_html_by_id("<div>x</div>", "a") is None
     assert inner_html_by_id('<div id="a"><div>x</div>', "a") is None
+
+
+def test_inner_html_by_attribute_matches_the_whole_attribute_name() -> None:
+    html = '<div data-id="a">wrong</div><div itemprop="description"><p>right</p></div>'
+
+    assert inner_html_by_id(html, "a") is None
+    assert inner_html_by_attribute(html, "itemprop", "description") == "<p>right</p>"

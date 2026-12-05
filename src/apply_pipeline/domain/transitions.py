@@ -9,6 +9,8 @@ class Source(StrEnum):
     DOU = "dou"
     WORK_UA = "work_ua"
     ROBOTA_UA = "robota_ua"
+    HAPPY_MONDAY = "happy_monday"
+    REMOTE_OK = "remote_ok"
 
 
 class MatchStatus(StrEnum):

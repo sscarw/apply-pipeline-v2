@@ -54,7 +54,12 @@ async def test_sources_are_wired_with_an_honest_client() -> None:
     )
 
     try:
-        assert [source.source for source in container.sources] == [Source.DJINNI, Source.DOU]
+        assert [source.source for source in container.sources] == [
+            Source.DJINNI,
+            Source.DOU,
+            Source.HAPPY_MONDAY,
+            Source.REMOTE_OK,
+        ]
         assert (
             container.http_client.headers["User-Agent"]
             == "apply-pipeline/test (+https://example.org)"
