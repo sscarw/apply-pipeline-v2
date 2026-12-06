@@ -2,7 +2,7 @@
 
 The single source of truth for the web UI. Every UI change follows this file; every
 design decision made in review is recorded here (see the decision log at the end).
-Values marked **TBD** are decided in the design brief at the start of D10.
+Values marked **TBD** are decided in the design brief at the start of block 10.
 
 ## Product in one paragraph
 
@@ -15,10 +15,11 @@ applied).
 
 ## Stack and constraints
 
-- Server-rendered Jinja templates + HTMX; no SPA framework, no build step for CSS.
+- React 19 + TypeScript (strict) + Vite, in `frontend/`. FastAPI serves the built app
+  and the JSON API under `/api` from one origin, so there is no CORS.
 - All colors, fonts, spacing and radii come from `tokens.css` (CSS custom properties).
-  Templates never hard-code a color or a pixel size that a token covers.
-- Two languages: Ukrainian and English. No text is hard-coded in templates; every
+  Components never hard-code a color or a pixel size that a token covers.
+- Two languages: Ukrainian and English. No text is hard-coded in components; every
   string goes through translations. Ukrainian words are ~20–30% longer: layouts must
   not break on them.
 - Light and dark themes, following the system setting, with a manual switch.
@@ -36,9 +37,9 @@ applied).
   "company" shown is the employment centre, labelled as such, because the dataset
   does not publish the employer.
 
-## D10 design session (owner + Claude, before any UI code)
+## Design session (block 10, before any UI code)
 
-The whole design is agreed in one sitting at the start of D10, so the UI is built
+The whole design is agreed in one sitting at the start of block 10, so the UI is built
 once in full and later only scaled and adjusted.
 
 1. User journey: every step a client takes, from the landing page and sign-up through
@@ -49,7 +50,7 @@ once in full and later only scaled and adjusted.
    in settings.
 3. Subscription and limits: plans, what is free, what a limit looks like when hit,
    where the upgrade prompt appears (shape only; payments come later).
-4. Claude draws the first sketch of every screen (layout, hierarchy, flow).
+4. A first sketch of every screen (layout, hierarchy, flow) is drawn up for review.
 5. The owner edits: colors, fonts, placement, the logic of leading the client. Every
    decision goes into the decision log below and into `tokens.css`.
 
@@ -75,19 +76,19 @@ They are neutral placeholders until the brief; replace values, keep names.
 | Space | `--space-1` … `--space-8` (4 px scale) |
 | Shape | `--radius-sm`, `--radius-md`, `--radius-lg`, `--shadow-sm`, `--shadow-md` |
 
-## Screens (D10–D20)
+## Screens (blocks 10–20)
 
-| Screen | Day | Must show |
+| Screen | Block | Must show |
 |---|---|---|
-| Sign in / invite | D10 | — |
-| Vacancy feed | D10 | score, title, company, location, salary, source, age, status actions |
-| Vacancy detail | D10 | full text, every criterion with verdict + quote, "vacancy changed" badge |
-| Questionnaire + criteria | D11 | priorities: must / important / plus / exclude / don't care |
-| CV upload + confirm | D12 | extracted profile with quotes, edit before confirm |
-| Similar vacancies | D13 | — |
-| Add vacancy (link or text) | D8д/D10 | link first; text form when a site refuses |
-| E-mail digest | D14 | same card language as the feed |
-| Landing | D20 | — |
+| Sign in / invite | 10 | — |
+| Vacancy feed | 10 | score, title, company, location, salary, source, age, status actions |
+| Vacancy detail | 10 | full text, every criterion with verdict + quote, "vacancy changed" badge |
+| Questionnaire + criteria | 11 | priorities: must / important / plus / exclude / don't care |
+| CV upload + confirm | 12 | extracted profile with quotes, edit before confirm |
+| Similar vacancies | 13 | — |
+| Add vacancy (link or text) | 10 | link first; text form when a site refuses |
+| E-mail digest | 14 | same card language as the feed |
+| Landing | 20 | — |
 
 ## Component rules
 
@@ -108,5 +109,9 @@ They are neutral placeholders until the brief; replace values, keep names.
 
 Newest first. One line per decision: date — decision — why.
 
-- 2026-12-05 — UI is server-rendered Jinja + HTMX with CSS tokens — one Python stack,
+- 2026-12-06 — UI is React 19 + TypeScript + Vite, served by FastAPI from one origin
+  (replaces Jinja + HTMX) — the owner writes TypeScript every day at work, the same
+  setup runs in production there, and an API-first backend also serves the MCP server.
+  Tokens stay CSS custom properties. ADR 12.
+- 2026-12-05 — (superseded 2026-12-06) UI is server-rendered Jinja + HTMX with CSS tokens — one Python stack,
   no frontend build; tokens keep restyling to one file.

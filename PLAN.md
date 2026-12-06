@@ -134,36 +134,119 @@ archiving on real data (nothing is 30 days old yet).
 
 ## Block 9 — Background jobs, budgets, structured logs
 
-**Goal:** collection and judging run on their own on a schedule, never pay twice when two
-runs overlap, never spend more than a user's budget, and leave logs from which any run can
-be explained afterwards. Celery + Redis (ADR 11).
+**Goal:** collection and judging run on their own on a schedule; two runs never overlap or
+pay twice; no user spends more than their monthly budget and the service never more than
+its global cap; a new user gets their first feed without waiting for new vacancies; and any
+run can be explained afterwards from its logs. Asked by the owner on 2026-12-06; Celery +
+Redis (ADR 11).
 
-**Scope (draft, settled when the block is planned):**
+**Scope:**
 
-1. Celery app, worker and beat; Redis as broker; tasks: ingest one source, judge one user;
-   a schedule (ingest daily, then judging).
-2. Async code in tasks: one event loop and one database engine per worker process.
-3. No double work: a Redis lock per source and per user; a task is enqueued only after the
-   transaction that needs it is committed; `acks_late`, time limits, retries with backoff
-   only for transient failures (`unavailable`).
-4. The monthly budget per user is checked before every call (spend from
-   `judge_decisions` this month); a global spend limit switches judging to rules only.
-5. Structured JSON logs: a `run_id` in a context variable on every line of a run, one
-   `llm_usage` line per model call (model, tokens, cache, cost), source health warnings.
-6. Matches with `invalid_output` stop taking places in `limit` (Known issues).
-7. A Dockerfile command for the worker and for beat; worker and beat in docker-compose.
+1. **Celery app** in `entrypoints/worker.py`: Redis as broker, no result backend (the
+   database is the only source of truth for what happened, as in IEG), JSON serializer,
+   `task_acks_late`, `task_reject_on_worker_lost`, prefetch 1, soft and hard time limits
+   per task, Redis `visibility_timeout` longer than the longest hard limit (otherwise
+   Redis hands a running task to a second worker), timezone Europe/Kyiv.
+2. **Async inside tasks:** one event loop and one `Container` (engine, HTTP client) per
+   worker process, created on `worker_process_init` and closed on shutdown; a task runs
+   its service on that loop. Locally on Windows the worker runs with `--pool=solo`
+   (Celery's prefork pool does not run on Windows); in Docker it is prefork.
+3. **Tasks:**
+   - `ingest_source(source)` — one source; when it created or changed matches, it
+     enqueues `judge_due_users` (the ingest transaction is already committed by then);
+   - `judge_due_users()` — enqueues `judge_user` for every active user with a profile and
+     something due;
+   - `judge_user(user_id)` — one batch of `JUDGE_BATCH_SIZE` model calls; if more is due
+     and the run did not stop early, it enqueues itself again, so a long backlog never
+     becomes one long task;
+   - `backfill_user(user_id)` — gives a user `new` matches for the non-archived vacancies
+     seen in the last `BACKFILL_DAYS` (7), then enqueues `judge_user`. Started for now by
+     `scripts/enqueue.py backfill --email ...`; block 11 starts it when the questionnaire
+     is done.
+4. **Schedule (beat):** every enabled source once a day, staggered from 07:00 Kyiv time;
+   ДЦЗ at 09:00 (the file appears on working days); `judge_due_users` every hour as a
+   safety net. Times are settings.
+5. **No overlap:** a Redis lock per source and per user (`SET NX` with a token and a TTL
+   longer than the task's hard limit, released only by its owner). A task that finds the
+   lock taken logs it and exits.
+6. **Budgets:** before every model call the service checks the user's spend this month
+   (Kyiv calendar month, `judge_decisions.cost_usd`) plus the expected cost of one call
+   (the mean of the last 50 paid calls, $0.001 when there are none) against
+   `monthly_budget_usd`. Over it, the run stops with `budget_exhausted` in its report and
+   the matches stay `new`. A global monthly cap (`GLOBAL_MONTHLY_BUDGET_USD`) does the same
+   for the whole service: quick filters still run, the model is not called.
+7. **The batch counts model calls only** (Known issues 1 and 3): `limit` is spent on calls
+   to the model; matches dropped by quick filters and matches already attempted under the
+   current key no longer take places. The repository gets a query for "due" matches that
+   excludes those with an attempt under the current profile, prompt and vacancy text.
+8. **Structured logs:** one JSON object per line on stdout (stdlib `logging` with a JSON
+   formatter, configured once for scripts and the worker). A `run_id` and the task name
+   come from context variables and are on every line of a run. One `llm_usage` line per
+   model call: model, input / output / cache-read tokens, cost, latency, outcome, prompt
+   version, match id (no e-mail, no vacancy text). `run_id` is also stored on
+   `source_runs` and `judge_decisions` (migration), so a run in the database can be
+   matched to its log lines.
+9. **A deadline per model call** (`JUDGE_CALL_TIMEOUT_SECONDS`, 60), below the task's soft
+   limit, so a hung provider ends as `unavailable` instead of holding a worker.
+10. **docker-compose:** `worker` and `beat` services from the Dockerfile image, after the
+    database and Redis are healthy; `scripts/enqueue.py` to start any task by hand.
 
-**Risk:** medium. Async inside Celery and locks are where it can go wrong.
+**Left out:** e-mail (block 14), progress shown in the UI (block 10), a task dashboard
+(Flower), a result backend.
+
+**Acceptance criteria:**
+
+1. `docker compose up` starts the database, Redis, worker and beat; the worker's log is
+   JSON lines.
+2. `scripts/enqueue.py ingest dou`: a `source_runs` row appears; `judge_due_users` and then
+   `judge_user` for the owner run by themselves; the matches are judged; every log line of
+   that ingest carries the same `run_id`, which is also on its `source_runs` row; there is
+   one `llm_usage` line per model call, and their costs add up to the run's decisions.
+3. The same ingest enqueued twice at once: the second logs that the source is busy and
+   does nothing.
+4. `judge_user` for the owner enqueued twice at once: one judges, the other exits; no
+   match gets two paid decisions.
+5. The owner's monthly budget set below what they spent this month: no model call, the
+   run reports `budget_exhausted`, the matches stay `new`. The same with the global cap,
+   and quick filters still drop what they drop.
+6. The worker killed with `docker kill` in the middle of judging: after a restart the task
+   runs again and finishes; no decision is paid twice.
+7. A short test schedule (settings overridden in `.env`): beat starts an ingest by itself.
+8. A new user created with the owner's profile and backfilled: they get matches for the
+   last 7 days' vacancies and those get judged.
+9. Five matches whose last attempt was `invalid_output` and a batch of 5: fresh matches
+   are still judged.
+10. All quality gates pass; unit tests for the budget rule, the batch counting, the locks
+    (with a fake) and task wiring; integration tests for the "due" query, the spend query
+    and the new columns.
+
+**Risk:** medium-high.
+- Celery with async code is easy to get subtly wrong (a loop or a pool shared across
+  processes).
+- `acks_late` with Redis redelivers a task after `visibility_timeout`; set too short, a
+  long ingest runs twice. The decision log keeps that from costing money; the locks keep
+  it from doing the work twice.
+- The prefork pool cannot be tested on Windows, only in Docker.
 
 ## Block 10 — Design session, sign-in, first UI
 
 **Goal:** a person can sign in and work with their feed in a browser.
 
-**Scope (draft):** the design session from docs/DESIGN.md first (every screen, the
-client's journey, navigation, plans and limits without payment); then FastAPI with
-sign-in (short access token, rotating refresh, sign out everywhere, CSRF, rate limits on
-sign-in), a CLI for the admin (invites, spend), the feed with statuses, the form to add a
-vacancy by link or text, and tests that one user can never see another's data (IDOR).
+**Scope (draft):**
+
+1. The design session from docs/DESIGN.md first: every screen, the client's journey,
+   navigation, plans and limits without payment.
+2. FastAPI, API-first: the JSON API under `/api`, and the built frontend served from the
+   same origin (ADR 12).
+3. `frontend/`: React 19 + TypeScript (strict) + Vite, ESLint, Vitest; a typed API client
+   generated from FastAPI's OpenAPI schema; `tokens.css` moves there.
+4. Sign-in: short access token, rotating refresh, sign out everywhere, CSRF, rate limits on
+   sign-in.
+5. The owner's settings (models, limits, budgets, schedule) in a database table, changed
+   from an admin page without a deploy; a run reads them once when it starts (as in IEG).
+6. A CLI for the admin (invites, spend); the feed with statuses; the form to add a
+   vacancy by link or text; tests that one user can never see another's data (IDOR).
+7. CI: type-check, lint and test the frontend next to the backend.
 
 ## Block 11 — Questionnaire and criteria generation
 

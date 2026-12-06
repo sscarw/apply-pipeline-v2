@@ -33,6 +33,8 @@ Not reopened unless the owner says so. Each has a record in [docs/adr/](docs/adr
 | 9 | Archive only after a healthy run; a changed vacancy is re-judged, a status the user chose is kept |
 | 10 | Way of working: SPEC/PLAN/ADR/CHANGELOG in the repo, one block at a time, straight to `main` with green CI |
 | 11 | Background jobs: Celery + Redis |
+| 12 | UI: React + TypeScript + Vite, served by FastAPI from one origin; API-first backend |
+| 13 | Hosting: Azure, every resource in Terraform |
 
 ## 3. Repository layout
 

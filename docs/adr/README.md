@@ -1,7 +1,7 @@
 # Decision records
 
 One file per decision, numbered in the order they took effect. Each holds the date it took
-effect, its area (`backend`, `llm`, `sources`, `infra`, `process`) and a table of
+effect, its area (`backend`, `frontend`, `llm`, `sources`, `infra`, `process`) and a table of
 **Decision** and **Reason**. Records 01–09 were written on 2026-12-06 for decisions made
 earlier; the date is when the decision took effect.
 
