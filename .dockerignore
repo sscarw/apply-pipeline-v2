@@ -1,0 +1,18 @@
+# Only what the image needs goes into the build context; secrets never do.
+.env
+.env.*
+.git
+.github
+.venv
+.idea
+.vscode
+.claude
+**/__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.import_linter_cache
+tests
+docs
+*.md
+!README.md

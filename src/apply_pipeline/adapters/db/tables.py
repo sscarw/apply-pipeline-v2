@@ -79,10 +79,10 @@ class VacancyRow(Base):
     salary_text: Mapped[str | None] = mapped_column(Text)
 
     # Vacancy.content_hash of the stored text. NULL only for rows stored before
-    # ingest existed (D8.2); the next sighting fills it without reporting a change.
+    # ingest existed (block 8); the next sighting fills it without reporting a change.
     content_hash: Mapped[str | None] = mapped_column(String(64))
 
-    # The last collection run that returned this vacancy; drives archiving (D8.3).
+    # The last collection run that returned this vacancy; drives archiving.
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -93,7 +93,7 @@ class VacancyRow(Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # When the full details were last read. A source that needs a request per
-    # vacancy skips the ones read recently; NULL for rows from before D8.3.
+    # vacancy skips the ones read recently; NULL for rows stored before that.
     content_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[datetime] = mapped_column(

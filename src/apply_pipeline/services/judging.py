@@ -86,9 +86,9 @@ class JudgingService:
             if profile is None:
                 return JudgingReport()
 
-            # D9: INVALID_OUTPUT matches stay `new` and keep taking places in `limit`;
-            # if there are more of them than `limit`, fresh matches stop reaching the
-            # judge. Replace with a query for "new matches without a paid attempt".
+            # Known issue 1 in PLAN.md: INVALID_OUTPUT matches stay `new` and keep taking
+            # places in `limit`; if there are more of them than `limit`, fresh matches stop
+            # reaching the judge. Replace with a query for "new matches without a paid attempt".
             new_matches = await uow.matches.list_for_user(
                 user_id,
                 status=MatchStatus.NEW,
@@ -147,7 +147,7 @@ class JudgingService:
                     continue
 
                 if verdict.failure is None and not _still_due(item.match, current):
-                    # Another run judged it meanwhile (D9 adds a per-user lock so this is
+                    # Another run judged it meanwhile (block 9 adds a per-user lock so this is
                     # rare). Its decision with the same key is already logged, and the
                     # unique index would reject a second success, so nothing is written.
                     skipped += 1

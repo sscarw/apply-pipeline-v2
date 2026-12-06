@@ -77,7 +77,7 @@ class SqlAlchemyVacancyRepository:
             return UpsertOutcome.INSERTED
 
         # The row exists. Lock it, so two runs storing the same vacancy at once cannot
-        # both decide it changed (D9 adds a lock per run; this keeps the row consistent).
+        # both decide it changed (block 9 adds a lock per run; this keeps the row consistent).
         row = await self._session.scalar(
             select(VacancyRow)
             .where(
