@@ -1,21 +1,32 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apply_pipeline.adapters.db.repositories.decisions import SqlAlchemyJudgeDecisionLog
 from apply_pipeline.adapters.db.repositories.matches import SqlAlchemyMatchRepository
 from apply_pipeline.adapters.db.repositories.profiles import SqlAlchemyProfileRepository
 from apply_pipeline.adapters.db.repositories.users import SqlAlchemyUserRepository
 from apply_pipeline.adapters.db.repositories.vacancies import SqlAlchemyVacancyRepository
 from apply_pipeline.adapters.db.tables import MatchRow, MatchStatusChangeRow, UserRow, VacancyRow
 from apply_pipeline.domain.errors import InvalidMatchError, NotFoundError
+from apply_pipeline.domain.judge import JudgeFailure
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.scoring import MatchScore
 from apply_pipeline.domain.transitions import MatchStatus
 from apply_pipeline.domain.user import User
 
-from .factories import CREATED_AT, AddVacancies, make_match, make_profile, make_user, reload
+from .factories import (
+    CREATED_AT,
+    AddVacancies,
+    make_match,
+    make_profile,
+    make_user,
+    make_verdict,
+    reload,
+)
 
 DAY_2 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
 DAY_3 = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
@@ -428,29 +439,138 @@ async def test_changed_vacancy_makes_scores_stale_except_after_the_user_applied(
     assert applied.vacancy_changed_at == DAY_3
 
 
-async def test_stale_list_skips_archived_vacancies_and_goes_oldest_change_first(
+async def _due(matches: SqlAlchemyMatchRepository, user: User, **key: Any) -> list[str]:
+    values: dict[str, Any] = {"profile_version": 1, "prompt_version": "judge_v2", "limit": 10}
+    values.update(key)
+    return [match.vacancy_key for match in await matches.list_due(user.id, **values)]
+
+
+async def test_due_are_new_matches_newest_first_then_stale_oldest_change_first(
     matches: SqlAlchemyMatchRepository,
     add_vacancies: AddVacancies,
     session: AsyncSession,
     user: User,
 ) -> None:
-    keys = await add_vacancies("1", "2", "3", "4")
-    for key, changed_at in zip(keys, (DAY_3, DAY_2, DAY_2, None), strict=True):
-        match = make_match(user.id, key)
-        await matches.add_if_absent(match)
+    keys = await add_vacancies("1", "2", "3", "4", "5", "6")
+    # 1 and 2: new, 2 is newer. 3 and 4: stale, 4 changed earlier. 5: judged, not
+    # stale. 6: new, but its vacancy is archived.
+    for key, created_at in zip(keys, (DAY_2, DAY_3, DAY_2, DAY_2, DAY_2, DAY_2), strict=True):
+        await matches.add_if_absent(make_match(user.id, key, created_at=created_at))
+    for key, changed_at in ((keys[2], DAY_3), (keys[3], DAY_2), (keys[4], None)):
+        match = await matches.get(user.id, key)
+        assert match is not None
         match.record_score(_score(70), profile_version=1, now=DAY_2)
         if changed_at is not None:
             match.vacancy_changed_at = changed_at
             match.score_stale = True
         await matches.save(match)
     await session.execute(
-        update(VacancyRow).where(VacancyRow.external_id == "3").values(archived_at=DAY_3)
+        update(VacancyRow).where(VacancyRow.external_id == "6").values(archived_at=DAY_3)
     )
 
-    stale = await matches.list_stale(user.id, limit=10)
+    assert await _due(matches, user) == [keys[1], keys[0], keys[3], keys[2]]
+    assert await _due(matches, user, limit=1) == [keys[1]]
 
-    assert [match.vacancy_key for match in stale] == [keys[1], keys[0]]
-    assert [match.vacancy_key for match in await matches.list_stale(user.id, limit=1)] == [keys[1]]
+
+@pytest.mark.parametrize(
+    ("failure", "due"),
+    [
+        (None, False),
+        (JudgeFailure.INVALID_OUTPUT, False),
+        # Free failures are tried again.
+        (JudgeFailure.UNAVAILABLE, True),
+        (JudgeFailure.REJECTED, True),
+    ],
+)
+async def test_paid_attempts_under_the_current_key_are_not_due(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+    failure: JudgeFailure | None,
+    due: bool,
+) -> None:
+    [key] = await add_vacancies("1")
+    match = make_match(user.id, key)
+    await matches.add_if_absent(match)
+    vacancy = await SqlAlchemyVacancyRepository(session).get(key)
+    assert vacancy is not None
+    await SqlAlchemyJudgeDecisionLog(session).record(
+        match,
+        make_verdict(failure),
+        profile_version=1,
+        vacancy_hash=vacancy.content_hash,
+        decided_at=DAY_2,
+    )
+    await session.flush()
+
+    assert (await _due(matches, user) == [key]) is due
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        {"profile_version": 2},
+        {"prompt_version": "judge_v3"},
+    ],
+)
+async def test_a_paid_attempt_under_another_key_is_due_again(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+    key: dict[str, Any],
+) -> None:
+    [vacancy_key] = await add_vacancies("1")
+    match = make_match(user.id, vacancy_key)
+    await matches.add_if_absent(match)
+    vacancy = await SqlAlchemyVacancyRepository(session).get(vacancy_key)
+    assert vacancy is not None
+    await SqlAlchemyJudgeDecisionLog(session).record(
+        match,
+        make_verdict(JudgeFailure.INVALID_OUTPUT),
+        profile_version=1,
+        vacancy_hash=vacancy.content_hash,
+        decided_at=DAY_2,
+    )
+    await session.flush()
+
+    assert await _due(matches, user, **key) == [vacancy_key]
+
+
+async def test_a_paid_attempt_on_older_text_is_due_again(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    [key] = await add_vacancies("1")
+    match = make_match(user.id, key)
+    await matches.add_if_absent(match)
+    await SqlAlchemyJudgeDecisionLog(session).record(
+        match,
+        make_verdict(JudgeFailure.INVALID_OUTPUT),
+        profile_version=1,
+        vacancy_hash="0" * 64,
+        decided_at=DAY_2,
+    )
+    await session.flush()
+
+    assert await _due(matches, user) == [key]
+
+
+async def test_due_matches_belong_to_the_user_only(
+    matches: SqlAlchemyMatchRepository,
+    users: SqlAlchemyUserRepository,
+    add_vacancies: AddVacancies,
+    user: User,
+) -> None:
+    [key] = await add_vacancies("1")
+    other = make_user("olena@example.com")
+    await users.add(other)
+    await matches.add_if_absent(make_match(other.id, key))
+
+    assert await _due(matches, user) == []
 
 
 async def test_new_matches_of_archived_vacancies_can_be_left_out(

@@ -393,6 +393,9 @@ class JudgeDecisionRow(Base):
         index=True,
     )
 
+    # The worker task or script call that paid for it; matches the `run_id` of its log lines.
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
 
 class MatchStatusChangeRow(Base):
     __tablename__ = "match_status_changes"
@@ -466,3 +469,4 @@ class SourceRunRow(Base):
     matches_marked_changed: Mapped[int] = mapped_column(Integer, nullable=False)
     errors: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
     blocked: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

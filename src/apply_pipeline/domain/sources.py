@@ -102,6 +102,8 @@ class SourceRun:
     matches_marked_changed: int = 0
     errors: tuple[str, ...] = ()
     blocked: bool = False
+    # The run (worker task or script call) that stored it, to find its log lines.
+    run_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.finished_at < self.started_at:

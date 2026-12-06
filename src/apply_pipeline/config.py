@@ -1,7 +1,9 @@
+from datetime import time
+from decimal import Decimal
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import PostgresDsn, RedisDsn, SecretStr
+from pydantic import PostgresDsn, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from apply_pipeline.domain.transitions import Source
@@ -87,6 +89,59 @@ class Settings(BaseSettings):
     # A vacancy link a user adds: the page size cap and how many redirects to follow.
     link_max_bytes: int = 3_000_000
     link_max_redirects: int = 3
+
+    # Background jobs (Celery + Redis, ADR 11). Times are Kyiv time.
+    # One judge_user task makes at most this many model calls, then enqueues the next.
+    judge_batch_size: int = 20
+    # A judge call (fallback models included) that takes longer ends as unavailable.
+    judge_call_timeout_seconds: float = 60.0
+    # A new user gets matches for the vacancies seen in the last days.
+    backfill_days: int = 7
+    # The whole service's model spending per Kyiv calendar month, above every user's own
+    # budget: when it is reached, quick filters still run but the model is not called.
+    global_monthly_budget_usd: Decimal = Decimal("10.00")
+    # Every enabled source once a day, starting at this time, one every `gap` minutes.
+    ingest_schedule_start: time = time(7, 0)
+    ingest_schedule_gap_minutes: int = 15
+    # ДЦЗ publishes its file on working days in the morning.
+    dcz_schedule_time: time = time(9, 0)
+    # A safety net: judge whatever is due, whatever started it.
+    judge_due_every_minutes: int = 60
+    # Soft limit: the task's own deadline, it stops cleanly. Hard limit: Celery kills it.
+    ingest_soft_limit_seconds: int = 1800
+    ingest_hard_limit_seconds: int = 2100
+    judge_soft_limit_seconds: int = 1500
+    judge_hard_limit_seconds: int = 1800
+    # A task not acknowledged for this long is handed to another worker. Tasks are
+    # acknowledged when they finish, so it must be longer than any hard limit, or a
+    # long task would run twice. It is also how long a task killed with its worker
+    # waits before it runs again.
+    broker_visibility_timeout_seconds: int = 3600
+
+    @model_validator(mode="after")
+    def _check_jobs(self) -> Self:
+        if self.global_monthly_budget_usd < 0:
+            raise ValueError("global_monthly_budget_usd cannot be negative")
+        if self.judge_batch_size < 1 or self.backfill_days < 1:
+            raise ValueError("judge_batch_size and backfill_days must be at least 1")
+        if self.judge_call_timeout_seconds <= 0:
+            raise ValueError("judge_call_timeout_seconds must be positive")
+        if self.judge_due_every_minutes < 1 or self.ingest_schedule_gap_minutes < 0:
+            raise ValueError("schedule intervals cannot be negative or zero")
+        for soft, hard in (
+            (self.ingest_soft_limit_seconds, self.ingest_hard_limit_seconds),
+            (self.judge_soft_limit_seconds, self.judge_hard_limit_seconds),
+        ):
+            if not 0 < soft < hard:
+                raise ValueError("a soft time limit must be positive and below the hard one")
+        if self.judge_call_timeout_seconds >= self.judge_soft_limit_seconds:
+            raise ValueError("a judge call must time out before the judge task does")
+        longest = max(self.ingest_hard_limit_seconds, self.judge_hard_limit_seconds)
+        if self.broker_visibility_timeout_seconds <= longest:
+            raise ValueError(
+                "broker_visibility_timeout_seconds must be longer than every hard time limit"
+            )
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

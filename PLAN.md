@@ -27,7 +27,7 @@ SPEC, README and `docs/` wherever they become untrue.
    - CHANGELOG.md: one entry per block;
    - docs/measurements.md: before/after numbers for any change to a prompt, a model, a
      filter or a source's behaviour.
-3. **Test.** All quality gates (SPEC §10) pass. Every acceptance criterion that can be
+3. **Test.** All quality gates (SPEC §11) pass. Every acceptance criterion that can be
    checked is checked by running the real thing, on a copy of the data, never the
    original. The block gets **Built** (date, version, what was done per scope item, any
    change from the plan), **Tested** (what was run and seen) and **Not tested**
@@ -50,7 +50,7 @@ or approved by the owner.
 | 6   | Judge v2 against weighted criteria, decision log     | ☑      | 5          |
 | 7   | Judging service and composition root                 | ☑      | 6          |
 | 8   | Vacancy collection                                   | ☑      | 7          |
-| 9   | Background jobs, budgets, structured logs            | ☐      | 8          |
+| 9   | Background jobs, budgets, structured logs            | ◐      | 8          |
 | 10  | Design session, sign-in, first UI                    | ☐      | 9          |
 | 11  | Questionnaire and criteria generation                | ☐      | 10         |
 | 12  | CV upload and extraction                             | ☐      | 11         |
@@ -190,6 +190,16 @@ Redis (ADR 11).
    limit, so a hung provider ends as `unavailable` instead of holding a worker.
 10. **docker-compose:** `worker` and `beat` services from the Dockerfile image, after the
     database and Redis are healthy; `scripts/enqueue.py` to start any task by hand.
+11. **Prompt cache across vacancies** (Known issue 10): the part of the request that is the
+    same for every vacancy of one user (instructions, the user's criteria) comes first and
+    the vacancy text last; `openai_prompt_cache_key` is set per user and profile version,
+    so one user's calls land on the same cache. Before/after (cache share of input tokens,
+    cost per vacancy) on the same vacancies go to docs/measurements.md.
+12. **Fallback chain check:** `scripts/check_fallbacks.py` sends one tiny request to every
+    model of the chain on its own and prints each as `ok`, `rejected` (4xx), `unavailable`
+    or `no key`, with latency and cost; it exits non-zero when a model with a key fails.
+    It costs money (≈ $0.001), so it is run by hand after a change of models or keys, never
+    in CI.
 
 **Left out:** e-mail (block 14), progress shown in the UI (block 10), a task dashboard
 (Flower), a result backend.
@@ -219,6 +229,12 @@ Redis (ADR 11).
 10. All quality gates pass; unit tests for the budget rule, the batch counting, the locks
     (with a fake) and task wiring; integration tests for the "due" query, the spend query
     and the new columns.
+11. Judging the same vacancies twice for the owner: the second run's `llm_usage` lines show
+    cache-read tokens; the share and the cost per vacancy before and after are in
+    docs/measurements.md.
+12. `scripts/check_fallbacks.py` prints one line per model of the chain; with a wrong
+    OpenAI key it shows `rejected` and exits non-zero; without an Anthropic key the last
+    model shows `no key` and does not fail the run.
 
 **Risk:** medium-high.
 - Celery with async code is easy to get subtly wrong (a loop or a pool shared across
@@ -227,6 +243,95 @@ Redis (ADR 11).
   long ingest runs twice. The decision log keeps that from costing money; the locks keep
   it from doing the work twice.
 - The prefork pool cannot be tested on Windows, only in Docker.
+
+**Built** 2026-12-06, version 0.9.0:
+
+1. Celery app in `entrypoints/celery_app.py` (testable, takes `Settings`); `worker.py`
+   only builds it from the environment, sets up logging and makes it the current app.
+2. One event loop and one `Container` per worker process, created at the first task
+   (keyed by process id) and closed on `worker_process_shutdown` / `worker_shutdown`.
+3. Tasks in `entrypoints/jobs.py`, with the follow-up tasks enqueued after the lock is
+   released; `services/backfill.py`; `scripts/enqueue.py`.
+4. Beat schedule from settings: staggered sources, ДЦЗ on working days, hourly
+   `judge_due_users`.
+5. `adapters/redis/locks.py`: `SET NX EX` with a token, released by a compare-and-delete
+   script.
+6. `domain/budget.py`; per-user and global monthly budgets checked before every call;
+   `budget_exhausted` in the report.
+7. `MatchRepository.list_due` replaces `list_stale`: leaves out matches with a paid
+   attempt under the current key; the service pages through it until `limit` matches need
+   the model. Known issues 1 and 3 are fixed.
+8. `logs.py` and `run_context.py`; `run_id` on `source_runs` and `judge_decisions`
+   (migration `e3a91c0d5b27`); `llm_usage` lines.
+9. A deadline per model call; settings that would make jobs unsafe are refused at start.
+10. `worker` and `beat` services in `docker-compose.yml`, both with `--quiet` so every line
+    is JSON; `PYDANTIC_AI_NO_BANNER=1` in the image.
+11. `openai_prompt_cache_key` per user, profile version and prompt version (a hash).
+12. `adapters/llm/health.py` and `scripts/check_fallbacks.py`; a provider error shows only
+    its HTTP status or error type, since a provider's message can quote part of the key.
+
+Changes from the plan:
+- **One `llm_usage` line per judge call**, not per model request: a retry after invalid
+  output is summed into the same line, as it is in the decision row. It names the user and
+  the vacancy key instead of the match id.
+- **The soft limit is an `asyncio` deadline** inside the task, not Celery's
+  `soft_time_limit`: Celery raises it in the worker thread, outside the event loop, where
+  it cannot stop a coroutine cleanly.
+- **The container is created at the first task**, not on `worker_process_init`, so the solo
+  pool and prefork share one code path.
+- **The global cap is approximate under concurrency:** each run reads the month's spend
+  when it starts and adds only its own calls, so two runs at once can go over by about
+  one batch.
+- **Beat needed the app to be current.** Beat keeps its schedule in a shelve file; a
+  crontab read back from it lost its app and counted in UTC, so a 15:28 entry would have
+  fired at 17:28 Kyiv. `activate()` in `worker.py` fixes it; a unit test runs the
+  persistent scheduler through a write and read-back.
+- Tasks are registered with `shared=False`, so a second app made in the same process (as
+  in tests) does not inherit the first one's tasks.
+- `tests/unit/__init__.py` was added so unit test packages can import their shared fakes.
+- Found in the review before the commit and fixed:
+  - a paid call whose price is unknown was charged at the expected cost only inside its
+    run; the month's spend summed it as 0, so later runs did not see it. The spend queries
+    now count it as $0.001;
+  - backfill gave a new user every recent vacancy, including ones another user added by
+    hand (with their pasted text); it now takes only the enabled collected sources.
+
+**Tested** (2026-12-06, on `apply_check`, a copy of the local database made with
+`CREATE DATABASE … TEMPLATE`, dropped afterwards; worker and beat in Docker, prefork):
+- AC1: worker and beat logs are JSON lines only (after `--quiet`).
+- AC2: `enqueue.py ingest dou` → `judge_due_users` → `judge_user` in batches of 5, which
+  re-enqueued itself 11 times; 55 `llm_usage` lines; per `run_id` their count and cost
+  equal the run's decisions (the database rounds cost to 6 decimals); the `source_runs`
+  row has the task id as `run_id`. The chain cost ≈ $0.021.
+- AC3: two `dou` ingests at once: the second logged "source is busy with another run,
+  skipped".
+- AC4: two `judge_user` at once: one logged "user is being judged by another run,
+  skipped"; no match has two paid decisions under one key.
+- AC5: the owner's budget at $0.01: `budget_exhausted`, 0 calls, matches stay `new`. The
+  global cap at $0.01: 9 quick-filtered, 0 calls, 1 stays `new`.
+- AC6: `docker kill` after 2 calls; after a restart the task came back once the visibility
+  timeout (300 s in the test settings) passed and judged only the remaining matches; 0
+  duplicate decisions.
+- AC7: with the schedule set to 2 minutes ahead, beat sent `ingest-dou` at 15:28 Kyiv by
+  itself and `ingest-remote_ok` at 15:30; both `source_runs` rows carry their task id.
+- AC8 (before the review fix to backfill's sources, which changes nothing for collected
+  vacancies): a second user with the owner's profile, `enqueue.py backfill`: 194 matches created.
+  The user ended with 196 matches (the other 2 most likely from the Remote OK ingest that
+  ran at 15:30, a minute later; the worker's logs were not kept): 129 dropped by quick
+  filters, 67 model calls in 14 batches ($0.0248), none left `new`, no duplicate decisions.
+- AC9: unit tests (five `invalid_output` matches and a batch of 5).
+- AC10: ruff, mypy strict, import-linter, 943 unit tests, 112 integration tests.
+- AC11: the labelled set judged twice with the cache key; cache share and cost did not
+  change measurably (docs/measurements.md).
+- AC12: `check_fallbacks.py` with the real keys: both OpenAI models `ok`, Claude `no key`,
+  exit 0; with a wrong OpenAI key both `rejected` (HTTP 401), exit 1.
+
+**Not tested:**
+- The worker on Windows with `--pool=solo` (only prefork in Docker was run).
+- Beat on its real schedule (07:00 and onwards) and ДЦЗ on its working-day schedule.
+- Two worker containers at once; the global cap with concurrent runs.
+- A real provider timeout reaching the call deadline (unit-tested with a fake).
+- The month boundary on real data (unit-tested).
 
 ## Block 10 — Design session, sign-in, first UI
 
@@ -278,8 +383,7 @@ EN and UK in the UI, e-mails and the judge's summary; CI fails on an untranslate
 **Scope (draft):** the labelled set moves into the repository; `evals/` runs the judge on
 it and writes a report (apply recall, precision, agreement, cost, tokens, cache share,
 invalid answers) with `--limit`, `--repeat`, `--max-cost`; reports are not committed;
-evals cost money and are not part of the test suite or CI; a paid smoke check of the
-fallback chain; Langfuse through OpenTelemetry; calibration against the owner's labels; a
+evals cost money and are not part of the test suite or CI; Langfuse through OpenTelemetry; calibration against the owner's labels; a
 prompt-injection set; a comparison of 4–6 models (recall ≥ 90 % at the lowest cost wins);
 Jev as a judge candidate; the results recorded in docs/measurements.md.
 
@@ -326,15 +430,21 @@ Found on the way and not fixed yet; each names the block expected to take it.
 
 | # | Issue | Block |
 |---|---|---|
-| 1 | `invalid_output` matches stay `new` and keep taking places in `limit`; enough of them starve fresh matches | 9 |
-| 2 | Two judging runs for one user at the same time are only made safe by the decision log; no lock yet | 9 |
-| 3 | Quick-filtered matches also take places in `limit` | 9 |
+| 1 | `invalid_output` matches stay `new` and keep taking places in `limit`; enough of them starve fresh matches | fixed in 9 |
+| 2 | Two judging runs for one user at the same time are only made safe by the decision log; no lock yet | fixed in 9 |
+| 3 | Quick-filtered matches also take places in `limit` | fixed in 9 |
 | 4 | `filtered_out` matches are not re-checked when the profile changes | 11 |
 | 5 | ДЦЗ titles are filtered by one global keyword list | 11 |
 | 6 | The SSRF guard does not stop DNS rebinding (httpx resolves again when connecting) | 19 |
 | 7 | For any other site, the id from a pasted link (`identify`) and from reading it (final URL after redirects) can differ | 11 |
 | 8 | A vacancy a user added by hand still goes through the quick filters | 11 |
 | 9 | A page skipped as fresh is re-read only after 7 days, so a change shows up late | — |
-| 10 | Prompt cache across vacancies is not measured on `gpt-6-luna` in production-like runs (`openai_prompt_cache_key` unused) | 16 |
+| 10 | Prompt cache across vacancies is not measured on `gpt-6-luna` in production-like runs (`openai_prompt_cache_key` unused) | key added in 9, no gain on one user; measured again with many users in 16 |
 | 11 | work.ua and robota.ua answer with a Cloudflare challenge; they stay off (ADR 07) | — |
 | 12 | The labelled set lives outside this repository, so `seed_local.py` fails on a fresh clone | 16 |
+| 13 | Cache-write tokens are not stored: about 30 % of input is billed as cache writes (OpenAI dashboard, 2026-12-06); whether writes cost more is not checked | 16 |
+| 14 | `judge_decisions.cost_usd` is rounded to 6 decimals, the `llm_usage` line is not; sums differ in the 7th decimal | — |
+| 15 | The global cap can be passed by about one batch when runs go at once (each reads the spend at its start) | 19 |
+| 16 | A task whose worker was killed runs again only after the visibility timeout (1 h by default) | — |
+| 17 | A vacancy with no `content_hash` (stored before hashes) always looks due to `list_due`; the service skips it by its decision, but it takes a place in each page | — |
+| 18 | A paid answer is not recorded when its match was deleted or judged by another run meanwhile, so its cost is missing from the month's spend (rare: the per-user lock) | — |

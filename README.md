@@ -15,23 +15,24 @@ worth reading instead of the three hundred that were posted.
 - Sources are read **politely**: an honest User-Agent, 4 s between requests, a stop on any
   refusal, no anti-bot bypassing ([ADR 07](docs/adr/07-polite-collection-only.md)).
 
-**Status:** version 0.8.0, blocks 1–8 of 21. Collection and judging work end to end from
-the command line; background jobs, the web UI and hosting are next ([PLAN.md](PLAN.md)).
+**Status:** version 0.9.0, blocks 1–9 of 21. Collection and judging run by themselves on
+a schedule in a Celery worker, within each user's monthly budget; the web UI and hosting
+are next ([PLAN.md](PLAN.md)).
 
 ## Stack
 
 Python 3.13 · uv · SQLAlchemy 2 (async) + Alembic · PostgreSQL 17 (pgvector) · LangGraph +
-Pydantic AI (OpenAI, Anthropic) · httpx · pytest + testcontainers · ruff, strict mypy,
-import-linter · GitHub Actions. Coming: Celery + Redis, FastAPI, Terraform on Azure.
+Pydantic AI (OpenAI, Anthropic) · Celery + Redis · httpx · pytest + testcontainers · ruff,
+strict mypy, import-linter · GitHub Actions. Coming: FastAPI, React, Terraform on Azure.
 
 ## Architecture
 
 ```
-entrypoints   bootstrap.py (composition root), scripts, later web and workers
+entrypoints   bootstrap.py (composition root), Celery tasks and schedule, scripts, later web
     ↓
-services      ingest · judging · add a vacancy by hand
+services      ingest · judging · backfill · add a vacancy by hand
     ↓
-adapters      db (SQLAlchemy, unit of work) · llm (LangGraph + Pydantic AI) · sources (one per site)
+adapters      db (SQLAlchemy, unit of work) · llm (LangGraph + Pydantic AI) · sources (one per site) · redis (locks)
     ↓
 domain        vacancy, user, profile, criteria, match, scoring, quick filters, ports
 ```
@@ -47,16 +48,25 @@ Needs [uv](https://docs.astral.sh/uv/) and Docker.
 ```bash
 uv sync
 cp .env.example .env            # set OPENAI_API_KEY to judge
-docker compose up -d            # PostgreSQL on 5434, Redis on 6379
+docker compose up -d db cache   # PostgreSQL on 5434, Redis on 6379
 uv run alembic upgrade head
 uv run python scripts/seed_local.py              # a user with a profile (needs the labelled set, see below)
 uv run python scripts/ingest.py dou remote_ok    # collect (a few minutes for some sources)
 uv run python scripts/judge_matches.py --email me@example.com --limit 5   # costs money
 ```
 
+Background jobs (the worker and beat start with `docker compose up`):
+
+```bash
+docker compose up -d --build                     # database, Redis, worker, beat
+docker compose logs -f worker                    # JSON lines
+uv run python scripts/enqueue.py ingest dou      # or: judge-due · judge --email … · backfill --email …
+uv run python scripts/check_fallbacks.py         # every model of the judge's chain (≈ $0.001)
+```
+
 `seed_local.py` still reads the labelled vacancies from the v1 project next to this
 repository, so on a fresh clone it fails until block 16 moves them in (PLAN.md, known
-issue 12). Other scripts: [SPEC.md §9](SPEC.md#9-scripts).
+issue 12). Other scripts: [SPEC.md §10](SPEC.md#10-scripts).
 
 ## Checks
 

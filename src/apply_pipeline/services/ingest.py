@@ -26,6 +26,7 @@ from apply_pipeline.domain.ports import UnitOfWork, VacancySource
 from apply_pipeline.domain.sources import SourceBatch, SourceRun, UpsertOutcome
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.domain.user import User
+from apply_pipeline.run_context import current_run_id
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,7 @@ class IngestService:
                 matches_marked_changed=matches_marked_changed,
                 errors=batch.errors,
                 blocked=batch.blocked,
+                run_id=current_run_id(),
             )
             await uow.source_runs.record(run)
             await uow.commit()

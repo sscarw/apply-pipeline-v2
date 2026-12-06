@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import ColumnElement, Numeric, and_, case, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apply_pipeline.adapters.db.mappers import verdict_to_decision_row
@@ -11,10 +11,30 @@ from apply_pipeline.adapters.db.tables import (
     MatchRow,
     VacancyRow,
 )
+from apply_pipeline.domain.budget import DEFAULT_CALL_COST
 from apply_pipeline.domain.errors import NotFoundError
 from apply_pipeline.domain.judge import JudgeFailure, JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import split_vacancy_key
+
+
+def paid_attempt() -> ColumnElement[bool]:
+    """A decision that cost money: a success or an answer that was never valid."""
+    return or_(
+        JudgeDecisionRow.failure.is_(None),
+        JudgeDecisionRow.failure == JudgeFailure.INVALID_OUTPUT.value,
+    )
+
+
+def _spend() -> ColumnElement[Decimal]:
+    """The money the decisions cost; a paid call whose price is unknown counts as
+    DEFAULT_CALL_COST, so a model missing from the price list cannot bypass a budget."""
+    unknown_price = and_(JudgeDecisionRow.cost_usd.is_(None), paid_attempt())
+    charged = case(
+        (unknown_price, literal(DEFAULT_CALL_COST, Numeric(12, 6))),
+        else_=JudgeDecisionRow.cost_usd,
+    )
+    return func.coalesce(func.sum(charged), 0)
 
 
 class SqlAlchemyJudgeDecisionLog:
@@ -51,6 +71,7 @@ class SqlAlchemyJudgeDecisionLog:
         profile_version: int,
         vacancy_hash: str,
         decided_at: datetime,
+        run_id: str | None = None,
     ) -> None:
         match_id = await self._match_id(match)
 
@@ -66,6 +87,7 @@ class SqlAlchemyJudgeDecisionLog:
             profile_version=profile_version,
             vacancy_hash=vacancy_hash,
             decided_at=decided_at,
+            run_id=run_id,
         )
 
         self._session.add(row)
@@ -89,10 +111,7 @@ class SqlAlchemyJudgeDecisionLog:
                 JudgeDecisionRow.profile_version == profile_version,
                 JudgeDecisionRow.prompt_version == prompt_version,
                 JudgeDecisionRow.vacancy_hash == vacancy_hash,
-                or_(
-                    JudgeDecisionRow.failure.is_(None),
-                    JudgeDecisionRow.failure == JudgeFailure.INVALID_OUTPUT.value,
-                ),
+                paid_attempt(),
             )
         )
 
@@ -107,12 +126,7 @@ class SqlAlchemyJudgeDecisionLog:
         since: datetime,
     ) -> Decimal:
         statement = (
-            select(
-                func.coalesce(
-                    func.sum(JudgeDecisionRow.cost_usd),
-                    0,
-                )
-            )
+            select(_spend())
             .join(
                 MatchRow,
                 JudgeDecisionRow.match_id == MatchRow.id,
@@ -127,7 +141,23 @@ class SqlAlchemyJudgeDecisionLog:
 
         spent = result.scalar()
 
-        if spent is None:
-            return Decimal("0")
+        return Decimal("0") if spent is None else Decimal(spent)
 
-        return spent
+    async def total_spent_since(self, since: datetime) -> Decimal:
+        statement = select(_spend()).where(JudgeDecisionRow.decided_at >= since)
+
+        spent = (await self._session.execute(statement)).scalar()
+
+        return Decimal("0") if spent is None else Decimal(spent)
+
+    async def recent_costs(self, *, limit: int) -> list[Decimal]:
+        statement = (
+            select(JudgeDecisionRow.cost_usd)
+            .where(JudgeDecisionRow.cost_usd.is_not(None))
+            .order_by(JudgeDecisionRow.decided_at.desc(), JudgeDecisionRow.id.desc())
+            .limit(limit)
+        )
+
+        result = await self._session.scalars(statement)
+
+        return [cost for cost in result if cost is not None]

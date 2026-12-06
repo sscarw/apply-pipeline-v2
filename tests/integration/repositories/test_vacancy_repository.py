@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select, update
@@ -236,3 +236,33 @@ async def test_archive_takes_only_unseen_vacancies_of_the_source(
     assert (
         await vacancies.archive_unseen(Source.DJINNI, seen_before=SEEN_LATER, now=SEEN_LATER) == 0
     )
+
+
+async def test_keys_seen_since_leave_out_older_and_archived_vacancies(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy("old"), seen_at=SEEN)
+    await vacancies.upsert(make_vacancy("later"), seen_at=SEEN_LATER)
+    await vacancies.upsert(make_vacancy("first"), seen_at=SEEN_LATER - timedelta(hours=1))
+    await vacancies.upsert(make_vacancy("archived"), seen_at=SEEN_LATER)
+    await session.execute(
+        update(VacancyRow).where(VacancyRow.external_id == "archived").values(archived_at=SEEN)
+    )
+
+    keys = await vacancies.keys_seen_since(SEEN_LATER - timedelta(hours=1), sources={Source.DJINNI})
+
+    assert keys == ["djinni:first", "djinni:later"]
+
+
+async def test_keys_seen_since_only_of_the_given_sources(
+    vacancies: SqlAlchemyVacancyRepository,
+) -> None:
+    await vacancies.upsert(make_vacancy("collected"), seen_at=SEEN_LATER)
+    await vacancies.upsert(
+        make_vacancy("pasted", source=Source.WEB, url="https://example.com/job"),
+        seen_at=SEEN_LATER,
+    )
+
+    assert await vacancies.keys_seen_since(SEEN, sources={Source.DJINNI}) == ["djinni:collected"]
+    assert await vacancies.keys_seen_since(SEEN, sources=set()) == []

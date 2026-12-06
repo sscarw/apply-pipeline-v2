@@ -1,3 +1,4 @@
+import asyncio
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -9,6 +10,7 @@ from pydantic_ai import (
     capture_run_messages,
 )
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.usage import RunUsage
 
 from apply_pipeline.adapters.llm.evidence import check_answers
@@ -19,6 +21,7 @@ from apply_pipeline.adapters.llm.judge_agent import (
 from apply_pipeline.adapters.llm.models import is_rejection
 from apply_pipeline.adapters.llm.prompts import (
     JUDGE_PROMPT_VERSION,
+    prompt_cache_key,
     prompted_criteria,
 )
 from apply_pipeline.adapters.llm.schemas import JudgeOutput
@@ -74,14 +77,23 @@ def route_after_call(state: JudgeState) -> str:
     return "fail_open"
 
 
+# Longer than any answer seen so far (a few seconds), shorter than a task's time limit.
+DEFAULT_CALL_TIMEOUT_SECONDS = 60.0
+
+
 def build_judge_graph(
     agent: Agent[JudgeDeps, JudgeOutput],
+    *,
+    call_timeout_seconds: float = DEFAULT_CALL_TIMEOUT_SECONDS,
 ) -> CompiledStateGraph[
     JudgeState,
     None,
     JudgeState,
     JudgeState,
 ]:
+    if call_timeout_seconds <= 0:
+        raise ValueError("call_timeout_seconds must be positive")
+
     def prepare(
         state: JudgeState,
     ) -> dict[str, object]:
@@ -126,14 +138,22 @@ def build_judge_graph(
                 }
 
             try:
-                result = await agent.run(
-                    state["prompt"],
-                    deps=JudgeDeps(
-                        profile=state["profile"],
-                        language=state["language"],
-                    ),
-                    usage=run_usage,
-                )
+                # One deadline for the whole call, fallback models included: a hung
+                # provider ends as UNAVAILABLE (or INVALID_OUTPUT once something was
+                # billed) instead of holding a worker.
+                async with asyncio.timeout(call_timeout_seconds):
+                    result = await agent.run(
+                        state["prompt"],
+                        deps=JudgeDeps(
+                            profile=state["profile"],
+                            language=state["language"],
+                        ),
+                        usage=run_usage,
+                        # Ignored by models of other providers.
+                        model_settings=OpenAIChatModelSettings(
+                            openai_prompt_cache_key=prompt_cache_key(state["profile"])
+                        ),
+                    )
 
                 model_name = result.response.model_name or "unknown"
 
@@ -150,6 +170,9 @@ def build_judge_graph(
                 return failure_result(error)
 
             except AgentRunError as error:
+                return failure_result(error)
+
+            except TimeoutError as error:
                 return failure_result(error)
 
     def finalize(

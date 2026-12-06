@@ -31,5 +31,35 @@ services:
       retries: 5
       start_period: 5s
 
+  # Background jobs (block 9). One image for both; settings come from .env, except the
+  # addresses, which inside compose are the service names. Migrations are not run here:
+  # `uv run alembic upgrade head` first.
+  worker:
+    build: .
+    command: ["celery", "-A", "apply_pipeline.entrypoints.worker", "--quiet", "worker", "--loglevel=INFO", "--concurrency=2"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The schedule. Exactly one beat may run, or every task would be sent twice.
+  beat:
+    build: .
+    command: ["celery", "-A", "apply_pipeline.entrypoints.worker", "--quiet", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      cache:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:

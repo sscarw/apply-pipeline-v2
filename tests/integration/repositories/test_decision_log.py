@@ -11,6 +11,7 @@ from apply_pipeline.adapters.db.repositories.decisions import SqlAlchemyJudgeDec
 from apply_pipeline.adapters.db.repositories.matches import SqlAlchemyMatchRepository
 from apply_pipeline.adapters.db.repositories.users import SqlAlchemyUserRepository
 from apply_pipeline.adapters.db.tables import JudgeDecisionRow, MatchRow, UserRow
+from apply_pipeline.domain.budget import DEFAULT_CALL_COST
 from apply_pipeline.domain.errors import NotFoundError
 from apply_pipeline.domain.judge import JudgeFailure
 from apply_pipeline.domain.match import Match
@@ -269,16 +270,18 @@ async def test_spent_sums_costs_from_the_given_moment(
     assert isinstance(spent, Decimal)
 
 
-async def test_free_and_unpriced_decisions_cost_nothing(
+async def test_free_calls_cost_nothing_and_unpriced_paid_calls_count_the_default(
     decisions: SqlAlchemyJudgeDecisionLog,
     match: Match,
     user: User,
 ) -> None:
     await _record(decisions, match, UNAVAILABLE)
-    await _record(decisions, match, cost=None)
+    await _record(decisions, match, cost=None)  # paid, model missing from the price list
     await _record(decisions, match, INVALID_OUTPUT, cost=Decimal("0.01"))
 
-    assert await decisions.spent_since(user.id, since=DAY) == Decimal("0.01")
+    expected = Decimal("0.01") + DEFAULT_CALL_COST
+    assert await decisions.spent_since(user.id, since=DAY) == expected
+    assert await decisions.total_spent_since(DAY) == expected
 
 
 async def test_nothing_spent_is_zero_not_none(
@@ -334,3 +337,73 @@ async def test_deleting_user_deletes_their_decisions(
     await session.execute(delete(UserRow).where(UserRow.id == user.id))
 
     assert await _count(session) == 0
+
+
+async def test_total_spending_counts_every_user(
+    decisions: SqlAlchemyJudgeDecisionLog,
+    matches: SqlAlchemyMatchRepository,
+    users: SqlAlchemyUserRepository,
+    match: Match,
+) -> None:
+    other = make_user("olena@example.com")
+    await users.add(other)
+    other_match = make_match(other.id, match.vacancy_key)
+    await matches.add_if_absent(other_match)
+    await _record(decisions, match, cost=Decimal("0.1"))
+    await _record(decisions, other_match, cost=Decimal("0.9"))
+    await _record(
+        decisions,
+        other_match,
+        INVALID_OUTPUT,
+        cost=Decimal("5"),
+        decided_at=DAY - timedelta(days=1),
+    )
+    await _record(decisions, match, UNAVAILABLE)
+
+    spent = await decisions.total_spent_since(DAY)
+
+    assert spent == Decimal("1.0")
+    assert isinstance(spent, Decimal)
+    assert await decisions.total_spent_since(DAY + timedelta(days=1)) == Decimal("0")
+
+
+async def test_recent_costs_are_the_latest_priced_calls(
+    decisions: SqlAlchemyJudgeDecisionLog,
+    match: Match,
+) -> None:
+    for hours, cost in ((1, "0.1"), (2, "0.2"), (3, None), (4, "0.4")):
+        await _record(
+            decisions,
+            match,
+            INVALID_OUTPUT,
+            cost=None if cost is None else Decimal(cost),
+            decided_at=DAY + timedelta(hours=hours),
+        )
+    await _record(decisions, match, UNAVAILABLE, decided_at=DAY + timedelta(hours=5))
+
+    assert await decisions.recent_costs(limit=10) == [
+        Decimal("0.4"),
+        Decimal("0.2"),
+        Decimal("0.1"),
+    ]
+    assert await decisions.recent_costs(limit=1) == [Decimal("0.4")]
+
+
+async def test_a_decision_keeps_the_run_that_paid_for_it(
+    decisions: SqlAlchemyJudgeDecisionLog,
+    session: AsyncSession,
+    match: Match,
+) -> None:
+    await decisions.record(
+        match,
+        make_verdict(),
+        profile_version=1,
+        vacancy_hash=HASH,
+        decided_at=DAY,
+        run_id="0b6e7f1c-1f7a-4c1e-9b0a-3d2f5e6a7b8c",
+    )
+    await reload(session)
+
+    stored = await session.scalar(select(JudgeDecisionRow.run_id))
+
+    assert stored == "0b6e7f1c-1f7a-4c1e-9b0a-3d2f5e6a7b8c"

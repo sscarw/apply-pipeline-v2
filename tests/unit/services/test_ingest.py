@@ -10,6 +10,7 @@ from apply_pipeline.domain.scoring import MatchScore
 from apply_pipeline.domain.sources import SourceBatch, SourceRun
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import User
+from apply_pipeline.run_context import run_scope
 from apply_pipeline.services.ingest import IngestService
 
 from .fakes import FakeSource, FakeUnitOfWork, Store
@@ -304,3 +305,14 @@ def test_settings_must_make_sense() -> None:
         except ValueError:
             continue
         raise AssertionError(f"accepted {archive_days=} {fresh_days=}")
+
+
+async def test_the_run_is_stored_with_the_run_id() -> None:
+    store = _store()
+    service, _sources = _service(store, SourceBatch(Source.DJINNI, (_vacancy("1"),)))
+
+    with run_scope("ingest_source", run_id="task-42"):
+        [report] = await service.run()
+
+    assert report.run_id == "task-42"
+    assert store.runs[-1].run_id == "task-42"

@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from decimal import Decimal
 from types import TracebackType
@@ -129,6 +130,11 @@ class VacancyRepository(Protocol):
         """Archive the source's vacancies not seen since `seen_before`; return how many."""
         ...
 
+    async def keys_seen_since(self, since: datetime, *, sources: Collection[Source]) -> list[str]:
+        """Keys of the vacancies of `sources`, not archived and seen at or after `since`,
+        oldest first."""
+        ...
+
 
 class UserRepository(Protocol):
     """Stores and retrieves users.
@@ -228,8 +234,21 @@ class MatchRepository(Protocol):
         """
         ...
 
-    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
-        """Return the user's matches with a stale score, of vacancies not archived, oldest first."""
+    async def list_due(
+        self,
+        user_id: UUID,
+        *,
+        profile_version: int,
+        prompt_version: str,
+        limit: int,
+    ) -> list[Match]:
+        """Return the user's matches that need the judge, of vacancies not archived.
+
+        Due are `new` matches and matches with a stale score, except those already
+        paid for under this key (see `JudgeDecisionLog.was_attempted`): the same
+        profile version, prompt version and vacancy text. New matches come first,
+        newest first; then stale ones, oldest change first.
+        """
         ...
 
     async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
@@ -258,8 +277,9 @@ class JudgeDecisionLog(Protocol):
         profile_version: int,
         vacancy_hash: str,
         decided_at: datetime,
+        run_id: str | None = None,
     ) -> None:
-        """Store a decision, including failed ones.
+        """Store a decision, including failed ones, with the run that paid for it.
 
         Raises NotFoundError if the match is not stored.
         """
@@ -288,6 +308,14 @@ class JudgeDecisionLog(Protocol):
         """
         ...
 
+    async def total_spent_since(self, since: datetime) -> Decimal:
+        """Return what every user's decisions cost from `since` on, inclusive."""
+        ...
+
+    async def recent_costs(self, *, limit: int) -> list[Decimal]:
+        """Return the cost of the latest paid decisions with a known price, newest first."""
+        ...
+
 
 class SourceRunLog(Protocol):
     """Keeps every ingest run per source, so a broken source is noticed.
@@ -301,6 +329,19 @@ class SourceRunLog(Protocol):
 
     async def recent(self, source: Source, *, limit: int) -> list[SourceRun]:
         """Return the latest runs of the source, newest first."""
+        ...
+
+
+class Locks(Protocol):
+    """Locks shared by every worker process, so two runs never do the same work at once."""
+
+    def hold(self, name: str, *, ttl_seconds: int) -> AbstractAsyncContextManager[bool]:
+        """Try to take the lock `name`; the context gives whether it was taken.
+
+        Never waits: a lock held by another run gives False at once. A lock that was
+        taken is released when the block ends, and only by its owner; if the owner
+        dies, it expires after `ttl_seconds`.
+        """
         ...
 
 

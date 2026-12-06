@@ -31,6 +31,7 @@ async def test_run_round_trips(session: AsyncSession) -> None:
         matches_marked_changed=8,
         errors=("https://happymonday.ua/jobs/9: blocked (HTTP 429)",),
         blocked=True,
+        run_id="5d0c6b1e-6a34-4f4a-8f43-2b8b5e0f9c11",
     )
 
     await log.record(run)

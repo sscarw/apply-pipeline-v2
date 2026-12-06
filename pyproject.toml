@@ -1,6 +1,6 @@
 [project]
 name = "apply-pipeline"
-version = "0.8.0"
+version = "0.9.0"
 description = "AI-powered job vacancy aggregation, filtering, and evaluation pipeline"
 readme = "README.md"
 authors = [
@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.0",
+    "celery[redis]>=5.7.0",
     "defusedxml>=0.7.1",
     "httpx>=0.28.1",
     "jinja2>=3.1.6",
@@ -27,13 +28,14 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "celery-types>=0.26.0",
     "import-linter>=2.15",
     "mypy>=2.3.1",
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.16.7",
-    "testcontainers[postgres]>=4.15.0",
+    "testcontainers[postgres,redis]>=4.15.0",
     "types-defusedxml>=0.7.0.20260504",
 ]
 

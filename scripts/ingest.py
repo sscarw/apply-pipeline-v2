@@ -16,6 +16,8 @@ from apply_pipeline.config import get_settings
 from apply_pipeline.domain.sources import unhealthy_streak
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.entrypoints.bootstrap import build_container
+from apply_pipeline.logs import configure_logging
+from apply_pipeline.run_context import run_scope
 
 HISTORY = 10
 
@@ -54,4 +56,7 @@ async def main(names: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main(sys.argv[1:]), loop_factory=asyncio.SelectorEventLoop))
+    # Log lines (JSON) go to stderr, the report below to stdout.
+    configure_logging(get_settings().log_level, stream=sys.stderr)
+    with run_scope("script.ingest"):
+        sys.exit(asyncio.run(main(sys.argv[1:]), loop_factory=asyncio.SelectorEventLoop))

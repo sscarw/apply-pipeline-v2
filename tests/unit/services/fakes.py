@@ -4,7 +4,7 @@ Writes are staged and applied only on commit, like a real transaction, so the
 tests can see what a crash before commit would lose.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -13,6 +13,7 @@ from types import TracebackType
 from typing import Self
 from uuid import UUID
 
+from apply_pipeline.domain.budget import DEFAULT_CALL_COST
 from apply_pipeline.domain.judge import JudgeFailure, JudgeVerdict
 from apply_pipeline.domain.match import REJUDGE_STATUSES, Match
 from apply_pipeline.domain.models import Vacancy
@@ -43,6 +44,24 @@ class Decision:
     profile_version: int
     vacancy_hash: str
     decided_at: datetime
+    user_id: UUID | None = None
+    run_id: str | None = None
+
+    @property
+    def cost(self) -> Decimal | None:
+        usage = self.verdict.usage
+        return None if usage is None else usage.cost_usd
+
+    @property
+    def paid(self) -> bool:
+        return self.verdict.failure in (None, JudgeFailure.INVALID_OUTPUT)
+
+    @property
+    def charged(self) -> Decimal:
+        """What it counts against budgets, as in the real repository."""
+        if self.cost is not None:
+            return self.cost
+        return DEFAULT_CALL_COST if self.paid else Decimal("0")
 
 
 @dataclass
@@ -56,6 +75,8 @@ class Store:
     checked: dict[str, datetime] = field(default_factory=dict)
     archived: dict[str, datetime] = field(default_factory=dict)
     runs: list[SourceRun] = field(default_factory=list)
+    # Every call to list_due, so tests can see how pages were asked for.
+    due_queries: int = 0
     open_transactions: int = 0
     commits: int = 0
 
@@ -143,6 +164,16 @@ class FakeVacancies:
         self._staged.append(write)
         return len(unseen)
 
+    async def keys_seen_since(self, since: datetime, *, sources: Collection[Source]) -> list[str]:
+        keys = [
+            key
+            for key, vacancy in self._store.vacancies.items()
+            if vacancy.source in sources
+            and key not in self._store.archived
+            and self._store.last_seen.get(key, since) >= since
+        ]
+        return sorted(keys, key=lambda key: self._store.last_seen.get(key, since))
+
 
 class FakeUsers:
     def __init__(self, store: Store) -> None:
@@ -214,13 +245,49 @@ class FakeMatches:
         ]
         return found[:limit]
 
-    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
-        found = [
-            deepcopy(match)
+    async def list_due(
+        self,
+        user_id: UUID,
+        *,
+        profile_version: int,
+        prompt_version: str,
+        limit: int,
+    ) -> list[Match]:
+        self._store.due_queries += 1
+
+        def attempted(match: Match) -> bool:
+            vacancy = self._store.vacancies.get(match.vacancy_key)
+            if vacancy is None:
+                return False
+            return any(
+                decision.vacancy_key == match.vacancy_key
+                and decision.user_id in (None, match.user_id)
+                and decision.profile_version == profile_version
+                and decision.verdict.prompt_version == prompt_version
+                and decision.vacancy_hash == vacancy.content_hash
+                and decision.paid
+                for decision in self._store.decisions
+            )
+
+        due = [
+            match
             for (owner, key), match in self._store.matches.items()
-            if owner == user_id and match.score_stale and key not in self._store.archived
+            if owner == user_id
+            and (match.status is MatchStatus.NEW or match.score_stale)
+            and key not in self._store.archived
+            and not attempted(match)
         ]
-        return found[:limit]
+        # New first, newest first; then stale, oldest change first (like the database).
+        new = sorted(
+            (match for match in due if not match.score_stale),
+            key=lambda match: match.created_at,
+            reverse=True,
+        )
+        stale = sorted(
+            (match for match in due if match.score_stale),
+            key=lambda match: match.vacancy_changed_at or match.created_at,
+        )
+        return [deepcopy(match) for match in [*new, *stale][:limit]]
 
     async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
         marked = [
@@ -254,8 +321,17 @@ class FakeDecisions:
         profile_version: int,
         vacancy_hash: str,
         decided_at: datetime,
+        run_id: str | None = None,
     ) -> None:
-        decision = Decision(match.vacancy_key, verdict, profile_version, vacancy_hash, decided_at)
+        decision = Decision(
+            match.vacancy_key,
+            verdict,
+            profile_version,
+            vacancy_hash,
+            decided_at,
+            user_id=match.user_id,
+            run_id=run_id,
+        )
         self._staged.append(lambda: self._store.decisions.append(decision))
 
     async def was_attempted(
@@ -271,12 +347,35 @@ class FakeDecisions:
             and decision.profile_version == profile_version
             and decision.verdict.prompt_version == prompt_version
             and decision.vacancy_hash == vacancy_hash
-            and decision.verdict.failure in (None, JudgeFailure.INVALID_OUTPUT)
+            and decision.paid
             for decision in self._store.decisions
         )
 
     async def spent_since(self, user_id: UUID, *, since: datetime) -> Decimal:
-        raise NotImplementedError
+        return sum(
+            (
+                decision.charged
+                for decision in self._store.decisions
+                if decision.user_id == user_id and decision.decided_at >= since
+            ),
+            Decimal("0"),
+        )
+
+    async def total_spent_since(self, since: datetime) -> Decimal:
+        return sum(
+            (
+                decision.charged
+                for decision in self._store.decisions
+                if decision.decided_at >= since
+            ),
+            Decimal("0"),
+        )
+
+    async def recent_costs(self, *, limit: int) -> list[Decimal]:
+        newest_first = sorted(
+            self._store.decisions, key=lambda decision: decision.decided_at, reverse=True
+        )
+        return [decision.cost for decision in newest_first if decision.cost is not None][:limit]
 
 
 class FakeSourceRuns:

@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -10,6 +10,7 @@ from apply_pipeline.adapters.db.mappers import row_to_vacancy
 from apply_pipeline.adapters.db.tables import VacancyRow
 from apply_pipeline.domain.models import (
     Vacancy,
+    make_vacancy_key,
     split_vacancy_key,
 )
 from apply_pipeline.domain.sources import UpsertOutcome
@@ -165,3 +166,22 @@ class SqlAlchemyVacancyRepository:
         result = await self._session.execute(statement)
 
         return int(getattr(result, "rowcount", 0) or 0)
+
+    async def keys_seen_since(self, since: datetime, *, sources: Collection[Source]) -> list[str]:
+        if not sources:
+            return []
+        statement = (
+            select(VacancyRow.source, VacancyRow.external_id)
+            .where(
+                VacancyRow.last_seen_at >= since,
+                VacancyRow.archived_at.is_(None),
+                VacancyRow.source.in_([source.value for source in sources]),
+            )
+            .order_by(VacancyRow.last_seen_at, VacancyRow.id)
+        )
+
+        result = await self._session.execute(statement)
+
+        return [
+            make_vacancy_key(Source(source), external_id) for source, external_id in result.all()
+        ]

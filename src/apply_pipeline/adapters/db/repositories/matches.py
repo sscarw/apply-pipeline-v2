@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import case, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -10,7 +10,8 @@ from apply_pipeline.adapters.db.mappers import (
     apply_match_to_row,
     row_to_match,
 )
-from apply_pipeline.adapters.db.tables import MatchRow, VacancyRow
+from apply_pipeline.adapters.db.repositories.decisions import paid_attempt
+from apply_pipeline.adapters.db.tables import JudgeDecisionRow, MatchRow, VacancyRow
 from apply_pipeline.domain.errors import InvalidMatchError, NotFoundError
 from apply_pipeline.domain.match import REJUDGE_STATUSES, Match
 from apply_pipeline.domain.models import split_vacancy_key
@@ -172,16 +173,39 @@ class SqlAlchemyMatchRepository:
 
         return [row_to_match(row) for row in rows]
 
-    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
+    async def list_due(
+        self,
+        user_id: UUID,
+        *,
+        profile_version: int,
+        prompt_version: str,
+        limit: int,
+    ) -> list[Match]:
+        # Paid for under exactly this key: the decision log would refuse to pay again.
+        attempted = exists().where(
+            JudgeDecisionRow.match_id == MatchRow.id,
+            JudgeDecisionRow.profile_version == profile_version,
+            JudgeDecisionRow.prompt_version == prompt_version,
+            JudgeDecisionRow.vacancy_hash == VacancyRow.content_hash,
+            paid_attempt(),
+        )
+
         statement = (
             select(MatchRow)
             .join(MatchRow.vacancy)
             .where(
                 MatchRow.user_id == user_id,
-                MatchRow.score_stale.is_(True),
+                or_(MatchRow.status == MatchStatus.NEW.value, MatchRow.score_stale.is_(True)),
                 VacancyRow.archived_at.is_(None),
+                ~attempted,
             )
-            .order_by(MatchRow.vacancy_changed_at, MatchRow.id)
+            .order_by(
+                MatchRow.score_stale,
+                # New matches: newest first. Stale ones: the oldest change first.
+                case((MatchRow.score_stale.is_(False), MatchRow.created_at)).desc().nulls_last(),
+                MatchRow.vacancy_changed_at,
+                MatchRow.id,
+            )
             .limit(limit)
             .options(
                 joinedload(MatchRow.vacancy),

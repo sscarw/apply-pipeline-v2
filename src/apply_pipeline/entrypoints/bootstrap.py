@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from functools import partial
 
 import httpx
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apply_pipeline.adapters.db.engine import create_engine, create_session_factory
@@ -13,6 +14,7 @@ from apply_pipeline.adapters.db.unit_of_work import SqlAlchemyUnitOfWork
 from apply_pipeline.adapters.llm.judge_agent import build_judge_agent
 from apply_pipeline.adapters.llm.judge_graph import LangGraphVacancyJudge, build_judge_graph
 from apply_pipeline.adapters.llm.models import build_judge_model
+from apply_pipeline.adapters.redis.locks import RedisLocks
 from apply_pipeline.adapters.sources.dcz import DczSource
 from apply_pipeline.adapters.sources.djinni import DjinniSource
 from apply_pipeline.adapters.sources.dou import DouSource
@@ -23,9 +25,10 @@ from apply_pipeline.adapters.sources.remoteok import RemoteOkSource
 from apply_pipeline.adapters.sources.robota import RobotaUaSource
 from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
-from apply_pipeline.domain.ports import UnitOfWork, VacancyLinkReader, VacancySource
+from apply_pipeline.domain.ports import Locks, UnitOfWork, VacancyLinkReader, VacancySource
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.services.add_vacancy import AddVacancyService
+from apply_pipeline.services.backfill import BackfillService
 from apply_pipeline.services.ingest import IngestService
 from apply_pipeline.services.judging import JudgingService
 
@@ -41,14 +44,18 @@ class Container:
     judging: JudgingService
     ingest: IngestService
     add_vacancy: AddVacancyService
+    backfill: BackfillService
     http_client: httpx.AsyncClient
     sources: tuple[VacancySource, ...]
     link_reader: VacancyLinkReader
+    redis: "Redis"
+    locks: Locks
 
     async def aclose(self) -> None:
-        """Close pooled connections and the HTTP client; call once when the process is done."""
+        """Close pooled connections and clients; call once when the process is done."""
         try:
             await self.http_client.aclose()
+            await self.redis.aclose()
         finally:
             await self.engine.dispose()
 
@@ -59,8 +66,20 @@ def build_container(settings: Settings) -> Container:
     # A factory, not an instance: every transaction gets its own unit of work.
     uow_factory: Callable[[], UnitOfWork] = partial(SqlAlchemyUnitOfWork, session_factory)
 
-    judge = LangGraphVacancyJudge(build_judge_graph(build_judge_agent(build_judge_model(settings))))
-    judging = JudgingService(uow_factory, judge, clock=utc_now)
+    judge = LangGraphVacancyJudge(
+        build_judge_graph(
+            build_judge_agent(build_judge_model(settings)),
+            call_timeout_seconds=settings.judge_call_timeout_seconds,
+        )
+    )
+    judging = JudgingService(
+        uow_factory,
+        judge,
+        clock=utc_now,
+        global_monthly_budget_usd=settings.global_monthly_budget_usd,
+    )
+    # Connects on first use, so scripts that never lock pay nothing for it.
+    redis = Redis.from_url(str(settings.redis_url))
 
     http_client = build_http_client(
         user_agent=settings.http_user_agent,
@@ -128,7 +147,15 @@ def build_container(settings: Settings) -> Container:
             details_fresh_days=settings.vacancy_details_fresh_days,
         ),
         add_vacancy=AddVacancyService(uow_factory, link_reader, clock=utc_now),
+        backfill=BackfillService(
+            uow_factory,
+            clock=utc_now,
+            days=settings.backfill_days,
+            sources=frozenset(settings.enabled_sources),
+        ),
         http_client=http_client,
         sources=sources,
         link_reader=link_reader,
+        redis=redis,
+        locks=RedisLocks(redis),
     )

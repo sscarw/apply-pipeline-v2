@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
@@ -40,38 +42,53 @@ def is_availability_error(error: Exception) -> bool:
     return isinstance(error, ModelAPIError)
 
 
+@dataclass(frozen=True, slots=True)
+class ChainLink:
+    """One model of the judge's fallback chain; `model` is None when its key is missing."""
+
+    name: str
+    model: Model | None
+
+
+def judge_chain(settings: Settings) -> list[ChainLink]:
+    """The judge's models in the order they are tried: two OpenAI models, then Anthropic.
+
+    The Anthropic model protects against a full OpenAI outage, which the OpenAI
+    fallback cannot; it is used only when its key is configured.
+    """
+    openai_provider = (
+        None
+        if settings.openai_api_key is None
+        else OpenAIProvider(api_key=settings.openai_api_key.get_secret_value())
+    )
+    anthropic_provider = (
+        None
+        if settings.anthropic_api_key is None
+        else AnthropicProvider(api_key=settings.anthropic_api_key.get_secret_value())
+    )
+
+    def openai(name: str) -> ChainLink:
+        if openai_provider is None:
+            return ChainLink(name, None)
+        return ChainLink(
+            name, OpenAIChatModel(name, provider=openai_provider, settings=OPENAI_SETTINGS)
+        )
+
+    anthropic = ChainLink(
+        settings.anthropic_model,
+        None
+        if anthropic_provider is None
+        else AnthropicModel(settings.anthropic_model, provider=anthropic_provider),
+    )
+
+    return [openai(settings.openai_model), openai(settings.openai_fallback_model), anthropic]
+
+
 def build_judge_model(settings: Settings) -> Model:
     if settings.openai_api_key is None:
         raise ValueError("OPENAI_API_KEY is required to build the judge model")
 
-    openai_provider = OpenAIProvider(api_key=settings.openai_api_key.get_secret_value())
+    models = [link.model for link in judge_chain(settings) if link.model is not None]
+    primary, *fallbacks = models
 
-    primary_model = OpenAIChatModel(
-        settings.openai_model,
-        provider=openai_provider,
-        settings=OPENAI_SETTINGS,
-    )
-
-    fallback_models: list[Model] = [
-        OpenAIChatModel(
-            settings.openai_fallback_model,
-            provider=openai_provider,
-            settings=OPENAI_SETTINGS,
-        )
-    ]
-
-    # A second provider protects against a full OpenAI outage, which the
-    # OpenAI fallback above cannot. It is added only when a key is configured.
-    if settings.anthropic_api_key is not None:
-        anthropic_provider = AnthropicProvider(
-            api_key=settings.anthropic_api_key.get_secret_value()
-        )
-
-        fallback_models.append(
-            AnthropicModel(
-                settings.anthropic_model,
-                provider=anthropic_provider,
-            )
-        )
-
-    return FallbackModel(primary_model, *fallback_models, fallback_on=is_availability_error)
+    return FallbackModel(primary, *fallbacks, fallback_on=is_availability_error)

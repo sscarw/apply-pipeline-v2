@@ -31,6 +31,42 @@ profile (`scripts/my_profile.py`) with `scripts/judge_sample.py`.
 - Why v2 agrees less often than v1 has not been analysed; block 16 measures agreement
   against a score threshold and looks at the disagreements one by one.
 
+### Prompt cache key (block 9)
+
+The labelled set judged with `openai_prompt_cache_key` (a hash of user, profile version and
+prompt version) on `gpt-6-luna`, 2026-12-06, against the same run without it:
+
+| Run | Cache reads / input tokens | Cost (30) | Agreement | Apply recall |
+|---|---|---|---|---|
+| without the key (2026-11, the comparison run above) | ≈ 64 % | $0.010 | 12/30 | 7/7 |
+| with the key | 63.8 % (45 791 / 71 797) | $0.009911 | 13/30 | 6/7 |
+
+No measurable gain: with one user every call already shares the same prefix and lands on
+the same cache. The key stays (it costs nothing) and is measured again with many users in
+block 16. The lost `apply` is the run-to-run spread of the model, not the key (the request
+is the same apart from the key); block 16 measures that spread.
+
+OpenAI dashboard for the same day (all calls, 2026-12-06): 250 500 input tokens, of them
+162 435 cache reads (64.8 %), 75 717 cache writes and 12 348 uncached; 45 043 output tokens;
+peak use 0.2 % of the token limit per minute. Cache writes are not stored by us (PLAN.md,
+known issue 13).
+
+### Fallback chain check
+
+`scripts/check_fallbacks.py`, 2026-12-06: `gpt-6-luna` ok in 0.8 s for $0.000004,
+`gpt-5.6-luna` ok, `claude-haiku-5-5` no key; with a wrong OpenAI key both models
+`rejected` (HTTP 401) and the script exits with 1.
+
+## Background jobs
+
+On a copy of the local database, 2026-12-06 (PLAN.md, block 9):
+
+| What | Result |
+|---|---|
+| Ingest of DOU, then judging by itself in batches of 5 | 12 batches, 55 model calls, ≈ $0.021 |
+| Backfill of a new user with the owner's profile (7 days) | 194 matches created (196 in the end, see PLAN.md); 129 quick-filtered; 67 calls in 14 batches, $0.0248 |
+| Worker killed after 2 calls | the task ran again after the visibility timeout and judged only the rest; 0 paid twice |
+
 ## Quick filters
 
 Dry run of `quick_filter` over the stored vacancies against the owner's profile,

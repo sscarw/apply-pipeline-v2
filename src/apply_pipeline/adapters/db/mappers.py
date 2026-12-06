@@ -169,6 +169,7 @@ def verdict_to_decision_row(
     profile_version: int,
     vacancy_hash: str,
     decided_at: datetime,
+    run_id: str | None = None,
 ) -> JudgeDecisionRow:
     results = RESULTS_ADAPTER.dump_python(
         verdict.results,
@@ -192,6 +193,7 @@ def verdict_to_decision_row(
         cache_read_tokens=(usage.cache_read_tokens if usage is not None else None),
         cost_usd=(usage.cost_usd if usage is not None else None),
         decided_at=decided_at,
+        run_id=run_id,
     )
 
 
@@ -364,6 +366,7 @@ def source_run_to_row(run: SourceRun) -> SourceRunRow:
         finished_at=run.finished_at,
         errors=list(run.errors),
         blocked=run.blocked,
+        run_id=run.run_id,
         **{count: getattr(run, count) for count in RUN_COUNTS},
     )
 
@@ -376,5 +379,6 @@ def row_to_source_run(row: SourceRunRow) -> SourceRun:
         finished_at=row.finished_at,
         errors=tuple(row.errors),
         blocked=row.blocked,
+        run_id=row.run_id,
         **{count: getattr(row, count) for count in RUN_COUNTS},
     )

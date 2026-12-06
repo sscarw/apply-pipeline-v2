@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -31,6 +32,17 @@ _JINJA_ENV = Environment(
     lstrip_blocks=True,
     keep_trailing_newline=True,
 )
+
+
+def prompt_cache_key(profile: CandidateProfile) -> str:
+    """The OpenAI prompt cache key for one user's profile version.
+
+    Everything before the vacancy (rules, the user's profile and criteria) is the same
+    for all of a user's vacancies under one profile and prompt version; the key sends
+    those calls to the same cache. Hashed, so no user id leaves the service.
+    """
+    raw = f"{profile.user_id}:{profile.version}:{JUDGE_PROMPT_VERSION}"
+    return "judge-" + hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 def load_rules() -> str:

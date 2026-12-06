@@ -1,6 +1,6 @@
-# One image for every process of the app; the command picks the process. Today that is
-# a script (`docker run <image> python scripts/ingest.py`); block 9 adds the Celery worker
-# and beat, block 10 the web server.
+# One image for every process of the app; the command picks the process: a script
+# (`docker run <image> python scripts/ingest.py`), the Celery worker or beat (see
+# docker-compose.yml); block 10 adds the web server.
 
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS build
 
@@ -32,7 +32,8 @@ COPY migrations ./migrations
 COPY scripts ./scripts
 
 ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYDANTIC_AI_NO_BANNER=1
 
 USER app
 
