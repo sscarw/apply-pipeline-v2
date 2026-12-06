@@ -50,7 +50,7 @@ or approved by the owner.
 | 6   | Judge v2 against weighted criteria, decision log     | ☑      | 5          |
 | 7   | Judging service and composition root                 | ☑      | 6          |
 | 8   | Vacancy collection                                   | ☑      | 7          |
-| 9   | Background jobs, budgets, structured logs            | ◐      | 8          |
+| 9   | Background jobs, budgets, structured logs            | ☑      | 8          |
 | 10  | Design session, sign-in, first UI                    | ☐      | 9          |
 | 11  | Questionnaire and criteria generation                | ☐      | 10         |
 | 12  | CV upload and extraction                             | ☐      | 11         |
