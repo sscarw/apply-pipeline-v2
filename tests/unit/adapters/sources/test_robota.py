@@ -249,3 +249,17 @@ def test_max_pages_below_one_is_rejected() -> None:
         RobotaUaSource(
             polite_http(lambda request: httpx.Response(200)), search_urls=[], max_pages=0
         )
+
+
+async def test_known_vacancies_are_only_reported_as_seen() -> None:
+    requested: list[str] = []
+    routes = {f"{SEARCH}&page=0": httpx.Response(200, json=_search(1, 2))}
+
+    source = RobotaUaSource(
+        polite_http(_handler(routes, requested)), search_urls=[SEARCH], max_pages=1
+    )
+    batch = await source.fetch(known_ids=frozenset({"2"}))
+
+    assert [vacancy.external_id for vacancy in batch.vacancies] == ["1"]
+    assert batch.seen_ids == ("2",)
+    assert requested == [f"{SEARCH}&page=0", DETAIL.format(id=1)]

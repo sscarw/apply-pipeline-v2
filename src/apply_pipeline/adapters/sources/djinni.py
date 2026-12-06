@@ -63,7 +63,8 @@ class DjinniSource:
     def source(self) -> Source:
         return Source.DJINNI
 
-    async def fetch(self) -> SourceBatch:
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        # The list already has every detail: nothing to skip, `known_ids` is unused.
         found: dict[str, Vacancy] = {}
         skipped = 0
         errors: list[str] = []

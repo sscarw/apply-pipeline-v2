@@ -123,7 +123,8 @@ class RemoteOkSource:
     def source(self) -> Source:
         return Source.REMOTE_OK
 
-    async def fetch(self) -> SourceBatch:
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        # The list already has every detail: nothing to skip, `known_ids` is unused.
         try:
             response = await self._http.get(self._api_url)
             vacancies, skipped = parse_remoteok_feed(response.json(), tags=self._tags)

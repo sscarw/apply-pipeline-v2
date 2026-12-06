@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apply_pipeline.adapters.db.repositories.matches import SqlAlchemyMatchRepository
@@ -398,3 +398,98 @@ async def test_new_match_with_a_changed_badge_cannot_be_added(
 
     with pytest.raises(InvalidMatchError):
         await matches.add_if_absent(make_match(user.id, key, vacancy_changed_at=DAY_2))
+
+
+async def test_changed_vacancy_makes_scores_stale_except_after_the_user_applied(
+    matches: SqlAlchemyMatchRepository,
+    users: SqlAlchemyUserRepository,
+    add_vacancies: AddVacancies,
+    user: User,
+) -> None:
+    other = make_user("olha@example.com")
+    await users.add(other)
+    [key] = await add_vacancies("1")
+    for owner, status in ((user.id, None), (other.id, MatchStatus.APPLIED)):
+        match = make_match(owner, key)
+        await matches.add_if_absent(match)
+        match.record_score(_score(70), profile_version=1, now=DAY_2)
+        if status is not None:
+            match.change_status(MatchStatus.SHORTLISTED, now=DAY_2)
+            match.change_status(status, now=DAY_2)
+        await matches.save(match)
+
+    assert await matches.mark_vacancy_changed(key, changed_at=DAY_3) == 2
+
+    judged, applied = await matches.get(user.id, key), await matches.get(other.id, key)
+    assert judged is not None
+    assert applied is not None
+    assert judged.score_stale
+    assert not applied.score_stale
+    assert applied.vacancy_changed_at == DAY_3
+
+
+async def test_stale_list_skips_archived_vacancies_and_goes_oldest_change_first(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    keys = await add_vacancies("1", "2", "3", "4")
+    for key, changed_at in zip(keys, (DAY_3, DAY_2, DAY_2, None), strict=True):
+        match = make_match(user.id, key)
+        await matches.add_if_absent(match)
+        match.record_score(_score(70), profile_version=1, now=DAY_2)
+        if changed_at is not None:
+            match.vacancy_changed_at = changed_at
+            match.score_stale = True
+        await matches.save(match)
+    await session.execute(
+        update(VacancyRow).where(VacancyRow.external_id == "3").values(archived_at=DAY_3)
+    )
+
+    stale = await matches.list_stale(user.id, limit=10)
+
+    assert [match.vacancy_key for match in stale] == [keys[1], keys[0]]
+    assert [match.vacancy_key for match in await matches.list_stale(user.id, limit=1)] == [keys[1]]
+
+
+async def test_new_matches_of_archived_vacancies_can_be_left_out(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    keys = await add_vacancies("1", "2")
+    for key in keys:
+        await matches.add_if_absent(make_match(user.id, key))
+    await session.execute(
+        update(VacancyRow).where(VacancyRow.external_id == "2").values(archived_at=DAY_3)
+    )
+
+    every = await matches.list_for_user(user.id, status=MatchStatus.NEW, limit=10)
+    live = await matches.list_for_user(
+        user.id, status=MatchStatus.NEW, limit=10, include_archived=False
+    )
+
+    assert {match.vacancy_key for match in every} == set(keys)
+    assert [match.vacancy_key for match in live] == [keys[0]]
+
+
+async def test_stale_score_round_trips_through_save(
+    matches: SqlAlchemyMatchRepository,
+    add_vacancies: AddVacancies,
+    session: AsyncSession,
+    user: User,
+) -> None:
+    [key] = await add_vacancies("1")
+    match = make_match(user.id, key)
+    await matches.add_if_absent(match)
+    match.record_score(_score(70), profile_version=1, now=DAY_2)
+    match.score_stale = True
+    await matches.save(match)
+    await reload(session)
+
+    stored = await matches.get(user.id, key)
+
+    assert stored is not None
+    assert stored.score_stale

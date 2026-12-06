@@ -25,6 +25,7 @@ from apply_pipeline.adapters.sources.workua import WorkUaSource
 from apply_pipeline.config import Settings
 from apply_pipeline.domain.ports import UnitOfWork, VacancyLinkReader, VacancySource
 from apply_pipeline.domain.transitions import Source
+from apply_pipeline.services.add_vacancy import AddVacancyService
 from apply_pipeline.services.ingest import IngestService
 from apply_pipeline.services.judging import JudgingService
 
@@ -39,6 +40,7 @@ class Container:
     uow_factory: Callable[[], UnitOfWork]
     judging: JudgingService
     ingest: IngestService
+    add_vacancy: AddVacancyService
     http_client: httpx.AsyncClient
     sources: tuple[VacancySource, ...]
     link_reader: VacancyLinkReader
@@ -118,7 +120,14 @@ def build_container(settings: Settings) -> Container:
         engine=engine,
         uow_factory=uow_factory,
         judging=judging,
-        ingest=IngestService(uow_factory, sources, clock=utc_now),
+        ingest=IngestService(
+            uow_factory,
+            sources,
+            clock=utc_now,
+            archive_after_days=settings.vacancy_archive_days,
+            details_fresh_days=settings.vacancy_details_fresh_days,
+        ),
+        add_vacancy=AddVacancyService(uow_factory, link_reader, clock=utc_now),
         http_client=http_client,
         sources=sources,
         link_reader=link_reader,

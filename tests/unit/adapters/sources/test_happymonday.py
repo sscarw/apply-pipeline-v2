@@ -238,3 +238,35 @@ def test_max_pages_below_one_is_rejected() -> None:
         HappyMondaySource(
             polite_http(lambda request: httpx.Response(200)), search_urls=[], max_pages=0
         )
+
+
+async def test_known_vacancies_are_only_reported_as_seen() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == SEARCH:
+            return httpx.Response(200, text=_search(1, 2, 3))
+        return httpx.Response(200, text=_vacancy())
+
+    source = HappyMondaySource(polite_http(handler), search_urls=[SEARCH], max_pages=1)
+    batch = await source.fetch(known_ids=frozenset({"2", "9"}))
+
+    assert [vacancy.external_id for vacancy in batch.vacancies] == ["1", "3"]
+    assert batch.seen_ids == ("2",)
+    assert "https://happymonday.ua/jobs/2" not in requested
+
+
+async def test_blocked_batch_still_reports_what_was_seen() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == SEARCH:
+            return httpx.Response(200, text=_search(1, 2))
+        return httpx.Response(429)
+
+    source = HappyMondaySource(polite_http(handler), search_urls=[SEARCH], max_pages=1)
+    batch = await source.fetch(known_ids=frozenset({"1"}))
+
+    assert batch.blocked
+    assert batch.seen_ids == ("1",)

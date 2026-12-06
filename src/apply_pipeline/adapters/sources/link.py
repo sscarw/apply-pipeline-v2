@@ -55,6 +55,9 @@ Parser = Callable[[httpx.Response, str], Vacancy | None]
 class _Route:
     fetch_url: str
     parse: Parser
+    # Source and external id, known from the link alone; None for any other site,
+    # whose id comes from the URL the page is finally read from.
+    key: tuple[Source, str] | None = None
 
 
 class LinkReader:
@@ -98,6 +101,18 @@ class LinkReader:
             return LinkResult.failed(LinkProblem.NO_VACANCY, f"{final_url}: no vacancy found")
         return LinkResult(vacancy=vacancy)
 
+    def identify(self, url: str) -> tuple[Source, str] | None:
+        # For any other site this is the id of the link as given; `read` uses the URL
+        # after redirects, so a shortened link pasted as text gets a different id.
+        try:
+            link = httpx.URL(url.strip())
+        except httpx.InvalidURL:
+            return None
+        if link.scheme not in ("http", "https") or not link.host:
+            return None
+        route = route_link(link)
+        return route.key or (Source.WEB, web_external_id(_without_fragment(link)))
+
     async def _fetch(self, url: str) -> tuple[httpx.Response, str]:
         """GET, following redirects by hand so that every hop is checked first."""
         for _hop in range(self._max_redirects + 1):
@@ -117,32 +132,42 @@ def route_link(link: httpx.URL) -> _Route:
     path = link.path
 
     if host == "djinni.co" and (match := DJINNI_PATH.match(path)):
-        return _Route(_https(link), _djinni(match.group(1)))
+        identifier = match.group(1)
+        return _Route(_https(link), _djinni(identifier), (Source.DJINNI, identifier))
     if host == "jobs.dou.ua" and (match := DOU_PATH.match(path)):
         company, identifier = match.groups()
         canonical = f"https://jobs.dou.ua/companies/{company}/vacancies/{identifier}/"
         return _Route(
-            canonical, lambda response, _url: parse_dou_vacancy_page(response.text, canonical)
+            canonical,
+            lambda response, _url: parse_dou_vacancy_page(response.text, canonical),
+            (Source.DOU, identifier),
         )
     if host == "work.ua" and (match := WORK_UA_PATH.match(path)):
         identifier = match.group(1)
         return _Route(
             workua.vacancy_url(identifier),
             lambda response, _url: workua.parse_workua_vacancy(response.text, identifier),
+            (Source.WORK_UA, identifier),
         )
     if host == "robota.ua" and (match := ROBOTA_PATH.search(path)):
+        identifier = match.group(1)
         return _Route(
-            robota.vacancy_api_url(match.group(1)),
+            robota.vacancy_api_url(identifier),
             lambda response, _url: robota.parse_robota_vacancy(response.json()),
+            (Source.ROBOTA_UA, identifier),
         )
     if host == "happymonday.ua" and (match := HAPPY_MONDAY_PATH.match(path)):
         identifier = match.group(1)
         return _Route(
             happymonday.vacancy_url(identifier),
             lambda response, _url: happymonday.parse_happymonday_vacancy(response.text, identifier),
+            (Source.HAPPY_MONDAY, identifier),
         )
     if host == "remoteok.com" and (match := REMOTE_OK_PATH.match(path)):
-        return _Route(_https(link), _json_ld(Source.REMOTE_OK, match.group(1)))
+        identifier = match.group(1)
+        return _Route(
+            _https(link), _json_ld(Source.REMOTE_OK, identifier), (Source.REMOTE_OK, identifier)
+        )
     return _Route(_without_fragment(link), _json_ld(Source.WEB, None))
 
 

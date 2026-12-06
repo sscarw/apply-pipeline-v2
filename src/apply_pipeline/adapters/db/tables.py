@@ -44,6 +44,12 @@ class VacancyRow(Base):
             "source",
             "external_id",
         ),
+        # Archiving looks for a source's vacancies not seen for a while.
+        Index(
+            "ix_vacancies_source_last_seen_at",
+            "source",
+            "last_seen_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -85,6 +91,10 @@ class VacancyRow(Base):
 
     # Set when the vacancy has not been seen for a while; cleared when it reappears.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # When the full details were last read. A source that needs a request per
+    # vacancy skips the ones read recently; NULL for rows from before D8.3.
+    content_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -247,6 +257,12 @@ class MatchRow(Base):
     vacancy_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    score_stale: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -419,3 +435,34 @@ class MatchStatusChangeRow(Base):
     match: Mapped["MatchRow"] = relationship(
         back_populates="history",
     )
+
+
+class SourceRunRow(Base):
+    __tablename__ = "source_runs"
+
+    __table_args__ = (
+        Index(
+            "ix_source_runs_source_started_at",
+            "source",
+            "started_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+    )
+
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    inserted: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated: Mapped[int] = mapped_column(Integer, nullable=False)
+    unchanged: Mapped[int] = mapped_column(Integer, nullable=False)
+    seen_without_details: Mapped[int] = mapped_column(Integer, nullable=False)
+    archived: Mapped[int] = mapped_column(Integer, nullable=False)
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False)
+    matches_created: Mapped[int] = mapped_column(Integer, nullable=False)
+    matches_marked_changed: Mapped[int] = mapped_column(Integer, nullable=False)
+    errors: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    blocked: Mapped[bool] = mapped_column(Boolean, nullable=False)

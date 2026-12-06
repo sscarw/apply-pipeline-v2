@@ -282,3 +282,68 @@ def test_score_and_profile_version_go_together(
             score=score,
             profile_version=profile_version,
         )
+
+
+def _stale(status: MatchStatus) -> Match:
+    return Match(
+        user_id=USER_ID,
+        vacancy_key="djinni:847958",
+        created_at=CREATED_AT,
+        status=status,
+        score=PASSING_SCORE,
+        profile_version=1,
+        score_stale=True,
+    )
+
+
+def test_stale_score_needs_a_score() -> None:
+    with pytest.raises(InvalidMatchError):
+        Match(user_id=USER_ID, vacancy_key="djinni:1", created_at=CREATED_AT, score_stale=True)
+
+
+def test_only_a_stale_score_can_be_replaced() -> None:
+    match = _stale(MatchStatus.JUDGED)
+    match.score_stale = False
+
+    with pytest.raises(InvalidMatchError):
+        match.rescore(BLOCKED_SCORE, profile_version=1, now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("status", "score", "expected"),
+    [
+        (MatchStatus.JUDGED, BLOCKED_SCORE, MatchStatus.FILTERED_OUT),
+        (MatchStatus.FILTERED_OUT, PASSING_SCORE, MatchStatus.JUDGED),
+        (MatchStatus.SHORTLISTED, BLOCKED_SCORE, MatchStatus.SHORTLISTED),
+    ],
+)
+def test_rescore_moves_only_system_sorted_statuses(
+    status: MatchStatus, score: MatchScore, expected: MatchStatus
+) -> None:
+    match = _stale(status)
+
+    match.rescore(score, profile_version=2, now=NOW)
+
+    assert match.status is expected
+    assert match.score == score
+    assert match.profile_version == 2
+    assert not match.score_stale
+
+
+def test_rescore_logs_the_status_it_changed() -> None:
+    match = _stale(MatchStatus.JUDGED)
+
+    match.rescore(BLOCKED_SCORE, profile_version=1, now=NOW)
+
+    [change] = match.history
+    assert (change.from_status, change.to_status) == (MatchStatus.JUDGED, MatchStatus.FILTERED_OUT)
+    assert change.changed_at == NOW
+    assert "score 0" in (change.reason or "")
+
+
+def test_rescore_with_the_same_status_logs_nothing() -> None:
+    match = _stale(MatchStatus.JUDGED)
+
+    match.rescore(PASSING_SCORE, profile_version=1, now=NOW)
+
+    assert match.history == []

@@ -2,48 +2,32 @@
 
 For each source:
 
-1. fetch with no transaction open (a source takes from seconds to minutes);
-2. store the batch in one transaction: every vacancy is upserted by its content
-   hash, a new vacancy becomes a `new` match for every active user with a profile,
-   and a changed vacancy marks the already judged matches as changed.
+1. read which of its vacancies have fresh details, so a source that needs one
+   request per vacancy does not read them again;
+2. fetch with no transaction open (a source takes from seconds to minutes);
+3. store the batch in one transaction:
+   - every vacancy is upserted by its content hash;
+   - a new vacancy becomes a `new` match for every active user with a profile;
+   - a changed vacancy marks the matches already judged as changed (and stale);
+   - vacancies listed without details are marked as seen;
+   - after a healthy run, the source's vacancies not seen for a while are archived;
+   - the run itself is logged, so a source that keeps failing is noticed.
 
 A source that fails or refuses us is reported and does not stop the others; whatever
 it managed to collect before that is still stored. Judging is a separate step.
 """
 
+import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.ports import UnitOfWork, VacancySource
-from apply_pipeline.domain.sources import SourceBatch, UpsertOutcome
+from apply_pipeline.domain.sources import SourceBatch, SourceRun, UpsertOutcome
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.domain.user import User
 
-
-@dataclass(frozen=True, slots=True)
-class SourceIngestReport:
-    """What one source gave and what storing it did."""
-
-    source: Source
-    inserted: int = 0
-    updated: int = 0
-    unchanged: int = 0
-    matches_created: int = 0
-    matches_marked_changed: int = 0
-    skipped: int = 0
-    errors: tuple[str, ...] = ()
-    blocked: bool = False
-
-    @property
-    def collected(self) -> int:
-        return self.inserted + self.updated + self.unchanged
-
-    @property
-    def is_healthy(self) -> bool:
-        """False when the source needs a human: refused, broken pages or nothing at all."""
-        return not self.blocked and not self.errors and self.collected > 0
+logger = logging.getLogger(__name__)
 
 
 class IngestService:
@@ -53,28 +37,48 @@ class IngestService:
         sources: Sequence[VacancySource],
         *,
         clock: Callable[[], datetime],
+        archive_after_days: int,
+        details_fresh_days: int,
     ) -> None:
+        if archive_after_days < 1 or details_fresh_days < 0:
+            raise ValueError("archive_after_days must be positive, details_fresh_days not negative")
         self._uow_factory = uow_factory
         self._sources = tuple(sources)
         self._clock = clock
+        self._archive_after = timedelta(days=archive_after_days)
+        self._details_fresh = timedelta(days=details_fresh_days)
 
     @property
     def sources(self) -> tuple[Source, ...]:
         return tuple(source.source for source in self._sources)
 
-    async def run(self, only: frozenset[Source] = frozenset()) -> list[SourceIngestReport]:
+    async def run(self, only: frozenset[Source] = frozenset()) -> list[SourceRun]:
         """Ingest every source, or only those in `only`, one after another."""
-        reports: list[SourceIngestReport] = []
+        runs: list[SourceRun] = []
         for source in self._sources:
             if only and source.source not in only:
                 continue
-            batch = await source.fetch()
-            reports.append(await self._store(batch))
-        return reports
+            started_at = self._clock()
+            async with self._uow_factory() as uow:
+                known_ids = await uow.vacancies.fresh_external_ids(
+                    source.source, checked_since=started_at - self._details_fresh
+                )
+            batch = await source.fetch(known_ids=known_ids)
+            run = await self._store(batch, started_at)
+            if not run.is_healthy:
+                logger.warning(
+                    "source %s needs attention: blocked=%s, %d collected, errors: %s",
+                    run.source.value,
+                    run.blocked,
+                    run.collected,
+                    "; ".join(run.errors) or "none",
+                )
+            runs.append(run)
+        return runs
 
-    async def _store(self, batch: SourceBatch) -> SourceIngestReport:
+    async def _store(self, batch: SourceBatch, started_at: datetime) -> SourceRun:
         counts = dict.fromkeys(UpsertOutcome, 0)
-        matches_created = matches_marked_changed = 0
+        matches_created = matches_marked_changed = archived = 0
 
         async with self._uow_factory() as uow:
             now = self._clock()
@@ -95,19 +99,36 @@ class IngestService:
                         vacancy.key, changed_at=now
                     )
 
+            seen_without_details = await uow.vacancies.touch(
+                batch.source, batch.seen_ids, seen_at=now
+            )
+
+            # Only a complete run says what is gone: after a refusal or a broken page,
+            # unseen vacancies may simply not have been read.
+            if batch.is_healthy:
+                archived = await uow.vacancies.archive_unseen(
+                    batch.source, seen_before=now - self._archive_after, now=now
+                )
+
+            run = SourceRun(
+                source=batch.source,
+                started_at=started_at,
+                finished_at=self._clock(),
+                inserted=counts[UpsertOutcome.INSERTED],
+                updated=counts[UpsertOutcome.UPDATED],
+                unchanged=counts[UpsertOutcome.UNCHANGED],
+                seen_without_details=seen_without_details,
+                archived=archived,
+                skipped=batch.skipped,
+                matches_created=matches_created,
+                matches_marked_changed=matches_marked_changed,
+                errors=batch.errors,
+                blocked=batch.blocked,
+            )
+            await uow.source_runs.record(run)
             await uow.commit()
 
-        return SourceIngestReport(
-            source=batch.source,
-            inserted=counts[UpsertOutcome.INSERTED],
-            updated=counts[UpsertOutcome.UPDATED],
-            unchanged=counts[UpsertOutcome.UNCHANGED],
-            matches_created=matches_created,
-            matches_marked_changed=matches_marked_changed,
-            skipped=batch.skipped,
-            errors=batch.errors,
-            blocked=batch.blocked,
-        )
+        return run
 
 
 async def _users_with_profiles(uow: UnitOfWork) -> list[User]:

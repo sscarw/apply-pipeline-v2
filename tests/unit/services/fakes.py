@@ -4,7 +4,7 @@ Writes are staged and applied only on commit, like a real transaction, so the
 tests can see what a crash before commit would lose.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -14,17 +14,24 @@ from typing import Self
 from uuid import UUID
 
 from apply_pipeline.domain.judge import JudgeFailure, JudgeVerdict
-from apply_pipeline.domain.match import Match
+from apply_pipeline.domain.match import REJUDGE_STATUSES, Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.ports import (
     JudgeDecisionLog,
     MatchRepository,
     ProfileRepository,
+    SourceRunLog,
     UserRepository,
     VacancyRepository,
 )
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.sources import SourceBatch, UpsertOutcome
+from apply_pipeline.domain.sources import (
+    LinkProblem,
+    LinkResult,
+    SourceBatch,
+    SourceRun,
+    UpsertOutcome,
+)
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
@@ -46,6 +53,9 @@ class Store:
     matches: dict[tuple[UUID, str], Match] = field(default_factory=dict)
     decisions: list[Decision] = field(default_factory=list)
     last_seen: dict[str, datetime] = field(default_factory=dict)
+    checked: dict[str, datetime] = field(default_factory=dict)
+    archived: dict[str, datetime] = field(default_factory=dict)
+    runs: list[SourceRun] = field(default_factory=list)
     open_transactions: int = 0
     commits: int = 0
 
@@ -65,7 +75,11 @@ class FakeVacancies:
         self._staged = staged
 
     async def add_if_absent(self, vacancy: Vacancy) -> bool:
-        raise NotImplementedError
+        if vacancy.key in self._store.vacancies:
+            return False
+        saved = deepcopy(vacancy)
+        self._staged.append(lambda: self._store.vacancies.__setitem__(saved.key, saved))
+        return True
 
     async def upsert(self, vacancy: Vacancy, *, seen_at: datetime) -> UpsertOutcome:
         stored = self._store.vacancies.get(vacancy.key)
@@ -81,12 +95,53 @@ class FakeVacancies:
         def write() -> None:
             self._store.vacancies[saved.key] = saved
             self._store.last_seen[saved.key] = seen_at
+            self._store.checked[saved.key] = seen_at
+            self._store.archived.pop(saved.key, None)
 
         self._staged.append(write)
         return outcome
 
     async def get(self, key: str) -> Vacancy | None:
         return self._store.vacancies.get(key)
+
+    async def fresh_external_ids(
+        self, source: Source, *, checked_since: datetime
+    ) -> frozenset[str]:
+        return frozenset(
+            vacancy.external_id
+            for key, vacancy in self._store.vacancies.items()
+            if vacancy.source is source
+            and key in self._store.checked
+            and self._store.checked[key] >= checked_since
+        )
+
+    async def touch(self, source: Source, external_ids: Sequence[str], *, seen_at: datetime) -> int:
+        keys = [f"{source.value}:{external_id}" for external_id in external_ids]
+        stored = [key for key in keys if key in self._store.vacancies]
+
+        def write() -> None:
+            for key in stored:
+                self._store.last_seen[key] = seen_at
+                self._store.archived.pop(key, None)
+
+        self._staged.append(write)
+        return len(stored)
+
+    async def archive_unseen(self, source: Source, *, seen_before: datetime, now: datetime) -> int:
+        unseen = [
+            key
+            for key, vacancy in self._store.vacancies.items()
+            if vacancy.source is source
+            and key not in self._store.archived
+            and self._store.last_seen.get(key, now) < seen_before
+        ]
+
+        def write() -> None:
+            for key in unseen:
+                self._store.archived[key] = now
+
+        self._staged.append(write)
+        return len(unseen)
 
 
 class FakeUsers:
@@ -148,17 +203,32 @@ class FakeMatches:
         *,
         status: MatchStatus,
         limit: int,
+        include_archived: bool = True,
     ) -> list[Match]:
         found = [
             deepcopy(match)
-            for (owner, _), match in self._store.matches.items()
-            if owner == user_id and match.status is status
+            for (owner, key), match in self._store.matches.items()
+            if owner == user_id
+            and match.status is status
+            and (include_archived or key not in self._store.archived)
+        ]
+        return found[:limit]
+
+    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
+        found = [
+            deepcopy(match)
+            for (owner, key), match in self._store.matches.items()
+            if owner == user_id and match.score_stale and key not in self._store.archived
         ]
         return found[:limit]
 
     async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
         marked = [
-            replace(match, vacancy_changed_at=changed_at)
+            replace(
+                match,
+                vacancy_changed_at=changed_at,
+                score_stale=match.status in REJUDGE_STATUSES and match.score is not None,
+            )
             for (_, key), match in self._store.matches.items()
             if key == vacancy_key and match.status is not MatchStatus.NEW
         ]
@@ -209,6 +279,19 @@ class FakeDecisions:
         raise NotImplementedError
 
 
+class FakeSourceRuns:
+    def __init__(self, store: Store, staged: Staged) -> None:
+        self._store = store
+        self._staged = staged
+
+    async def record(self, run: SourceRun) -> None:
+        self._staged.append(lambda: self._store.runs.append(run))
+
+    async def recent(self, source: Source, *, limit: int) -> list[SourceRun]:
+        runs = [run for run in reversed(self._store.runs) if run.source is source]
+        return runs[:limit]
+
+
 class FakeUnitOfWork:
     # Typed as ports, like the real unit of work, so it satisfies the UnitOfWork protocol.
     vacancies: VacancyRepository
@@ -216,6 +299,7 @@ class FakeUnitOfWork:
     profiles: ProfileRepository
     matches: MatchRepository
     decisions: JudgeDecisionLog
+    source_runs: SourceRunLog
 
     def __init__(self, store: Store) -> None:
         self._store = store
@@ -225,6 +309,7 @@ class FakeUnitOfWork:
         self.profiles = FakeProfiles(store)
         self.matches = FakeMatches(store, self._staged)
         self.decisions = FakeDecisions(store, self._staged)
+        self.source_runs = FakeSourceRuns(store, self._staged)
 
     async def __aenter__(self) -> Self:
         self._store.open_transactions += 1
@@ -285,11 +370,34 @@ class FakeSource:
         self._store = store
         self.batch = batch
         self.open_during_fetch: list[int] = []
+        self.known_ids: list[frozenset[str]] = []
 
     @property
     def source(self) -> Source:
         return self.batch.source
 
-    async def fetch(self) -> SourceBatch:
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
         self.open_during_fetch.append(self._store.open_transactions)
+        self.known_ids.append(known_ids)
         return self.batch
+
+
+class FakeLinkReader:
+    """Answers per link; any link it has no answer for is a page without a vacancy."""
+
+    def __init__(self, store: Store, answers: dict[str, Vacancy | LinkProblem]) -> None:
+        self._store = store
+        self._answers = answers
+        self.open_during_reads: list[int] = []
+
+    async def read(self, url: str) -> LinkResult:
+        self.open_during_reads.append(self._store.open_transactions)
+        answer = self._answers.get(url, LinkProblem.NO_VACANCY)
+        if isinstance(answer, LinkProblem):
+            return LinkResult.failed(answer, f"{url}: {answer.value}")
+        return LinkResult(vacancy=answer)
+
+    def identify(self, url: str) -> tuple[Source, str] | None:
+        if not url.startswith(("http://", "https://")):
+            return None
+        return Source.WEB, url.rstrip("/").rsplit("/", 1)[-1]

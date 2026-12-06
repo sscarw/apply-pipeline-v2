@@ -272,3 +272,38 @@ def test_bad_limits_are_rejected(max_bytes: int, max_redirects: int) -> None:
         LinkReader(
             polite_http(lambda request: _ok("")), max_bytes=max_bytes, max_redirects=max_redirects
         )
+
+
+@pytest.mark.parametrize(
+    ("link", "key"),
+    [
+        ("https://djinni.co/jobs/777-junior-python/", (Source.DJINNI, "777")),
+        (
+            "https://jobs.dou.ua/companies/acme/vacancies/381652/?from=list",
+            (Source.DOU, "381652"),
+        ),
+        ("https://work.ua/ru/jobs/8719918/", (Source.WORK_UA, "8719918")),
+        ("https://robota.ua/company1/vacancy11425743", (Source.ROBOTA_UA, "11425743")),
+        ("https://happymonday.ua/jobs/2113162", (Source.HAPPY_MONDAY, "2113162")),
+        (
+            "https://remoteok.com/remote-jobs/remote-python-developer-acme-1129394",
+            (Source.REMOTE_OK, "1129394"),
+        ),
+    ],
+)
+def test_identify_known_sites_from_the_link_alone(link: str, key: tuple[Source, str]) -> None:
+    reader = _reader(Site({}))
+
+    assert reader.identify(link) == key
+
+
+def test_identify_any_other_site_by_its_link_without_the_fragment() -> None:
+    reader = _reader(Site({}))
+    link = "https://careers.example.com/jobs/42"
+
+    assert reader.identify(f"  {link}#apply ") == (Source.WEB, web_external_id(link))
+
+
+@pytest.mark.parametrize("link", ["ftp://example.com/jobs/1", "not a link", "https://[::1/"])
+def test_identify_rejects_what_is_not_a_web_link(link: str) -> None:
+    assert _reader(Site({})).identify(link) is None

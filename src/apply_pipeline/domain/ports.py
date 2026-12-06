@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from types import TracebackType
@@ -8,7 +9,7 @@ from apply_pipeline.domain.judge import JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile
-from apply_pipeline.domain.sources import LinkResult, SourceBatch, UpsertOutcome
+from apply_pipeline.domain.sources import LinkResult, SourceBatch, SourceRun, UpsertOutcome
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
@@ -58,8 +59,13 @@ class VacancySource(Protocol):
         """Which source this adapter reads."""
         ...
 
-    async def fetch(self) -> SourceBatch:
-        """Collect the current vacancies, without duplicates inside the batch."""
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        """Collect the current vacancies, without duplicates inside the batch.
+
+        `known_ids` are external ids whose stored details are fresh. A source that
+        needs one request per vacancy lists them in `seen_ids` instead of reading
+        them again; a source that gets everything in its list ignores them.
+        """
         ...
 
 
@@ -72,6 +78,14 @@ class VacancyLinkReader(Protocol):
 
     async def read(self, url: str) -> LinkResult:
         """Fetch the page behind `url` and build the vacancy from it."""
+        ...
+
+    def identify(self, url: str) -> tuple[Source, str] | None:
+        """The source and external id a link stands for, without fetching it.
+
+        Used for pasted text, so the vacancy gets the same key as when it is
+        collected or read by link. None when it is not an http(s) link.
+        """
         ...
 
 
@@ -96,6 +110,23 @@ class VacancyRepository(Protocol):
 
     async def get(self, key: str) -> Vacancy | None:
         """Return a vacancy by its natural key, or None if it does not exist."""
+        ...
+
+    async def fresh_external_ids(
+        self, source: Source, *, checked_since: datetime
+    ) -> frozenset[str]:
+        """External ids of the source whose details were read at or after `checked_since`."""
+        ...
+
+    async def touch(self, source: Source, external_ids: Sequence[str], *, seen_at: datetime) -> int:
+        """Record that the source listed these vacancies again; bring back archived ones.
+
+        Returns how many stored vacancies were touched.
+        """
+        ...
+
+    async def archive_unseen(self, source: Source, *, seen_before: datetime, now: datetime) -> int:
+        """Archive the source's vacancies not seen since `seen_before`; return how many."""
         ...
 
 
@@ -189,15 +220,24 @@ class MatchRepository(Protocol):
         *,
         status: MatchStatus,
         limit: int,
+        include_archived: bool = True,
     ) -> list[Match]:
-        """Return matches for a user and status, with best scores first."""
+        """Return matches for a user and status, with best scores first.
+
+        With `include_archived=False`, matches of archived vacancies are left out.
+        """
+        ...
+
+    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
+        """Return the user's matches with a stale score, of vacancies not archived, oldest first."""
         ...
 
     async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
         """Mark every match of the vacancy that is past `new` as changed.
 
         `new` matches are skipped: they have not been judged yet, so the judge will
-        read the new text anyway. Returns how many matches were marked.
+        read the new text anyway. Matches in `REJUDGE_STATUSES` also get a stale
+        score, to be judged again. Returns how many matches were marked.
         """
         ...
 
@@ -249,6 +289,21 @@ class JudgeDecisionLog(Protocol):
         ...
 
 
+class SourceRunLog(Protocol):
+    """Keeps every ingest run per source, so a broken source is noticed.
+
+    The log never commits: the caller controls the transaction.
+    """
+
+    async def record(self, run: SourceRun) -> None:
+        """Store one run."""
+        ...
+
+    async def recent(self, source: Source, *, limit: int) -> list[SourceRun]:
+        """Return the latest runs of the source, newest first."""
+        ...
+
+
 class UnitOfWork(Protocol):
     """One database transaction shared by every repository.
 
@@ -262,6 +317,7 @@ class UnitOfWork(Protocol):
     profiles: ProfileRepository
     matches: MatchRepository
     decisions: JudgeDecisionLog
+    source_runs: SourceRunLog
 
     async def __aenter__(self) -> Self:
         """Open a transaction and create the repositories on top of it."""

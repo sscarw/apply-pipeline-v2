@@ -185,7 +185,8 @@ class DczSource:
     def source(self) -> Source:
         return Source.DCZ
 
-    async def fetch(self) -> SourceBatch:
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        # The list already has every detail: nothing to skip, `known_ids` is unused.
         errors: list[str] = []
         try:
             response = await self._http.get(self._dataset_url)

@@ -11,7 +11,7 @@ from apply_pipeline.domain.judge import JudgeFailure, JudgeUsage, JudgeVerdict
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile, WorkFormat
-from apply_pipeline.domain.scoring import score_match
+from apply_pipeline.domain.scoring import MatchScore, score_match
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 from apply_pipeline.services.judging import JudgingReport, JudgingService
@@ -434,3 +434,82 @@ async def test_quick_filter_result_survives_a_judge_crash() -> None:
         await world.run()
 
     assert world.status("2") is MatchStatus.FILTERED_OUT
+
+
+OLD_SCORE = MatchScore(value=55, blocked_by=(), scored_count=1, unknown_count=0)
+
+
+def _make_stale(world: World, external_id: str, status: MatchStatus) -> None:
+    key = f"djinni:{external_id}"
+    world.store.matches[(USER_ID, key)] = Match(
+        USER_ID,
+        key,
+        CREATED_AT,
+        status=status,
+        score=OLD_SCORE,
+        profile_version=1,
+        vacancy_changed_at=NOW - timedelta(hours=1),
+        score_stale=True,
+    )
+
+
+async def test_stale_score_is_replaced_and_the_users_status_kept() -> None:
+    world = World({"djinni:1": _blocked})
+    _make_stale(world, "1", MatchStatus.SHORTLISTED)
+
+    report = await world.run()
+
+    assert report == JudgingReport(filtered_out=1, rejudged=1)
+    match = world.store.match(USER_ID, "djinni:1")
+    assert match.status is MatchStatus.SHORTLISTED
+    assert match.score is not None
+    assert match.score.is_blocked
+    assert not match.score_stale
+
+
+async def test_stale_judged_match_moves_with_its_new_score() -> None:
+    world = World({"djinni:1": _blocked})
+    _make_stale(world, "1", MatchStatus.JUDGED)
+
+    await world.run()
+
+    assert world.status("1") is MatchStatus.FILTERED_OUT
+
+
+async def test_new_matches_go_first_and_stale_ones_take_the_places_left() -> None:
+    world = World({"djinni:1": _passing, "djinni:2": _passing, "djinni:3": _passing})
+    _make_stale(world, "3", MatchStatus.JUDGED)
+
+    report = await world.run(limit=2)
+
+    assert report == JudgingReport(judged=2)
+    assert world.store.match(USER_ID, "djinni:3").score_stale
+
+    report = await world.run(limit=2)
+
+    assert report == JudgingReport(judged=1, rejudged=1)
+    assert not world.store.match(USER_ID, "djinni:3").score_stale
+
+
+async def test_stale_match_failing_a_quick_filter_is_rejudged_for_free() -> None:
+    world = World({"djinni:1": _passing})
+    _make_stale(world, "1", MatchStatus.JUDGED)
+    world.store.vacancies["djinni:1"] = replace(_vacancy("1"), location="Remote, US Only")
+
+    report = await world.run()
+
+    assert report == JudgingReport(prefiltered=1, rejudged=1)
+    assert world.judge.calls == []
+    assert world.status("1") is MatchStatus.FILTERED_OUT
+
+
+async def test_archived_vacancies_are_not_judged() -> None:
+    world = World({"djinni:1": _passing, "djinni:2": _passing})
+    _make_stale(world, "2", MatchStatus.JUDGED)
+    world.store.archived["djinni:1"] = NOW
+    world.store.archived["djinni:2"] = NOW
+
+    report = await world.run()
+
+    assert report == JudgingReport()
+    assert world.judge.calls == []

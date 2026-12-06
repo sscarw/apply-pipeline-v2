@@ -170,15 +170,20 @@ class RobotaUaSource:
     def source(self) -> Source:
         return Source.ROBOTA_UA
 
-    async def fetch(self) -> SourceBatch:
-        # D8.2: skip the details of ids that are already stored and fresh.
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        # Each vacancy costs a request and a pause: ids with fresh stored details are
+        # only reported as seen.
         found: dict[str, Vacancy] = {}
         skipped = 0
         errors: list[str] = []
+        seen: list[str] = []
 
         try:
             ids = await self._collect_ids(errors)
             for external_id in ids:
+                if external_id in known_ids:
+                    seen.append(external_id)
+                    continue
                 url = vacancy_api_url(external_id)
                 try:
                     response = await self._http.get(url)
@@ -197,10 +202,17 @@ class RobotaUaSource:
                     found[vacancy.key] = vacancy
         except SourceBlockedError as error:
             return SourceBatch(
-                Source.ROBOTA_UA, tuple(found.values()), skipped, (*errors, str(error)), True
+                Source.ROBOTA_UA,
+                tuple(found.values()),
+                skipped,
+                (*errors, str(error)),
+                blocked=True,
+                seen_ids=tuple(seen),
             )
 
-        return SourceBatch(Source.ROBOTA_UA, tuple(found.values()), skipped, tuple(errors))
+        return SourceBatch(
+            Source.ROBOTA_UA, tuple(found.values()), skipped, tuple(errors), seen_ids=tuple(seen)
+        )
 
     async def _collect_ids(self, errors: list[str]) -> list[str]:
         """Ids from all searches, first seen first; a vacancy in two searches is read once."""

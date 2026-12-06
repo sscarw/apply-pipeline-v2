@@ -233,3 +233,21 @@ async def test_refusal_stops_everything_and_keeps_what_was_read() -> None:
 def test_max_pages_below_one_is_rejected() -> None:
     with pytest.raises(ValueError, match="max_pages"):
         WorkUaSource(polite_http(lambda request: httpx.Response(200)), search_urls=[], max_pages=0)
+
+
+async def test_known_vacancies_are_only_reported_as_seen() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == SEARCH:
+            return httpx.Response(200, text=_search(1, 2))
+        return httpx.Response(200, text=_vacancy())
+
+    source = WorkUaSource(polite_http(handler), search_urls=[SEARCH], max_pages=1)
+    batch = await source.fetch(known_ids=frozenset({"1"}))
+
+    assert [vacancy.external_id for vacancy in batch.vacancies] == ["2"]
+    assert batch.seen_ids == ("1",)
+    assert requested == [SEARCH, "https://www.work.ua/jobs/2/"]

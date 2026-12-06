@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     dcz_keywords: list[str] = ["програміст", "розробник", "тестувальник", "python", "data"]
     dcz_max_age_days: int = 7
     dcz_max_bytes: int = 300_000_000
+    # A vacancy not seen in a complete run of its source for this long is archived.
+    vacancy_archive_days: int = 30
+    # A source that reads each vacancy's page skips those read within this many days;
+    # 0 reads every page every run. A change in a skipped page shows up within a week.
+    vacancy_details_fresh_days: int = 7
     # A vacancy link a user adds: the page size cap and how many redirects to follow.
     link_max_bytes: int = 3_000_000
     link_max_redirects: int = 3

@@ -1,7 +1,8 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +13,7 @@ from apply_pipeline.domain.models import (
     split_vacancy_key,
 )
 from apply_pipeline.domain.sources import UpsertOutcome
+from apply_pipeline.domain.transitions import Source
 
 
 def _content(vacancy: Vacancy) -> dict[str, Any]:
@@ -60,6 +62,7 @@ class SqlAlchemyVacancyRepository:
                 source=vacancy.source.value,
                 external_id=vacancy.external_id,
                 last_seen_at=seen_at,
+                content_checked_at=seen_at,
                 **_content(vacancy),
             )
             .on_conflict_do_nothing(
@@ -89,6 +92,7 @@ class SqlAlchemyVacancyRepository:
             raise RuntimeError(f"vacancy {vacancy.key} disappeared while being stored")
 
         row.last_seen_at = seen_at
+        row.content_checked_at = seen_at
         row.archived_at = None
 
         if row.content_hash == vacancy.content_hash:
@@ -115,3 +119,49 @@ class SqlAlchemyVacancyRepository:
             return None
 
         return row_to_vacancy(row)
+
+    async def fresh_external_ids(
+        self, source: Source, *, checked_since: datetime
+    ) -> frozenset[str]:
+        statement = select(VacancyRow.external_id).where(
+            VacancyRow.source == source.value,
+            VacancyRow.content_checked_at >= checked_since,
+        )
+
+        result = await self._session.scalars(statement)
+
+        return frozenset(result)
+
+    async def touch(self, source: Source, external_ids: Sequence[str], *, seen_at: datetime) -> int:
+        if not external_ids:
+            return 0
+
+        statement = (
+            update(VacancyRow)
+            .where(
+                VacancyRow.source == source.value,
+                VacancyRow.external_id.in_(external_ids),
+            )
+            .values(last_seen_at=seen_at, archived_at=None)
+            .execution_options(synchronize_session=False)
+        )
+
+        result = await self._session.execute(statement)
+
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def archive_unseen(self, source: Source, *, seen_before: datetime, now: datetime) -> int:
+        statement = (
+            update(VacancyRow)
+            .where(
+                VacancyRow.source == source.value,
+                VacancyRow.last_seen_at < seen_before,
+                VacancyRow.archived_at.is_(None),
+            )
+            .values(archived_at=now)
+            .execution_options(synchronize_session=False)
+        )
+
+        result = await self._session.execute(statement)
+
+        return int(getattr(result, "rowcount", 0) or 0)

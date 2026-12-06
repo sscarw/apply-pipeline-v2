@@ -6,12 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from apply_pipeline.adapters.db.repositories.decisions import SqlAlchemyJudgeDecisionLog
 from apply_pipeline.adapters.db.repositories.matches import SqlAlchemyMatchRepository
 from apply_pipeline.adapters.db.repositories.profiles import SqlAlchemyProfileRepository
+from apply_pipeline.adapters.db.repositories.source_runs import SqlAlchemySourceRunLog
 from apply_pipeline.adapters.db.repositories.users import SqlAlchemyUserRepository
 from apply_pipeline.adapters.db.repositories.vacancies import SqlAlchemyVacancyRepository
 from apply_pipeline.domain.ports import (
     JudgeDecisionLog,
     MatchRepository,
     ProfileRepository,
+    SourceRunLog,
     UserRepository,
     VacancyRepository,
 )
@@ -30,6 +32,7 @@ class SqlAlchemyUnitOfWork:
     profiles: ProfileRepository
     matches: MatchRepository
     decisions: JudgeDecisionLog
+    source_runs: SourceRunLog
     _session: AsyncSession
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -42,6 +45,7 @@ class SqlAlchemyUnitOfWork:
         self.profiles = SqlAlchemyProfileRepository(self._session)
         self.matches = SqlAlchemyMatchRepository(self._session)
         self.decisions = SqlAlchemyJudgeDecisionLog(self._session)
+        self.source_runs = SqlAlchemySourceRunLog(self._session)
         return self
 
     async def __aexit__(

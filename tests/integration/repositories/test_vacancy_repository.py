@@ -174,3 +174,65 @@ async def test_upsert_sees_changes_made_after_the_row_was_loaded(
     outcome = await vacancies.upsert(make_vacancy(), seen_at=SEEN_LATER)
 
     assert outcome is UpsertOutcome.UPDATED
+
+
+async def test_fresh_ids_are_vacancies_of_the_source_checked_since(
+    vacancies: SqlAlchemyVacancyRepository,
+) -> None:
+    await vacancies.upsert(make_vacancy("old"), seen_at=SEEN)
+    await vacancies.upsert(make_vacancy("fresh"), seen_at=SEEN_LATER)
+    await vacancies.upsert(make_vacancy("other", source=Source.DOU), seen_at=SEEN_LATER)
+    await vacancies.add_if_absent(make_vacancy("never-checked"))
+
+    fresh = await vacancies.fresh_external_ids(Source.DJINNI, checked_since=SEEN_LATER)
+
+    assert fresh == frozenset({"fresh"})
+
+
+async def test_touch_moves_last_seen_and_brings_vacancies_back(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy("1"), seen_at=SEEN)
+    await vacancies.upsert(make_vacancy("2"), seen_at=SEEN)
+    await session.execute(update(VacancyRow).values(archived_at=SEEN))
+
+    touched = await vacancies.touch(Source.DJINNI, ["1", "404"], seen_at=SEEN_LATER)
+
+    assert touched == 1
+    first, second = await _row(session, "1"), await _row(session, "2")
+    assert (first.last_seen_at, first.archived_at) == (SEEN_LATER, None)
+    assert (second.last_seen_at, second.archived_at) == (SEEN, SEEN)
+    # Only a page that was read again counts as checked.
+    assert first.content_checked_at == SEEN
+
+
+async def test_touch_of_nothing_touches_nothing(vacancies: SqlAlchemyVacancyRepository) -> None:
+    assert await vacancies.touch(Source.DJINNI, [], seen_at=SEEN) == 0
+
+
+async def test_archive_takes_only_unseen_vacancies_of_the_source(
+    vacancies: SqlAlchemyVacancyRepository,
+    session: AsyncSession,
+) -> None:
+    await vacancies.upsert(make_vacancy("gone"), seen_at=SEEN)
+    await vacancies.upsert(make_vacancy("seen"), seen_at=SEEN_LATER)
+    await vacancies.upsert(make_vacancy("gone", source=Source.DOU), seen_at=SEEN)
+
+    archived = await vacancies.archive_unseen(Source.DJINNI, seen_before=SEEN_LATER, now=SEEN_LATER)
+
+    assert archived == 1
+    await reload(session)
+    rows = {
+        (row.source, row.external_id): row.archived_at
+        for row in await session.scalars(select(VacancyRow))
+    }
+    assert rows == {
+        (Source.DJINNI.value, "gone"): SEEN_LATER,
+        (Source.DJINNI.value, "seen"): None,
+        (Source.DOU.value, "gone"): None,
+    }
+    # Already archived: not archived again.
+    assert (
+        await vacancies.archive_unseen(Source.DJINNI, seen_before=SEEN_LATER, now=SEEN_LATER) == 0
+    )

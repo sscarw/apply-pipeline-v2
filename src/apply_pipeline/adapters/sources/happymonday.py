@@ -159,15 +159,20 @@ class HappyMondaySource:
     def source(self) -> Source:
         return Source.HAPPY_MONDAY
 
-    async def fetch(self) -> SourceBatch:
-        # D8.2: skip the pages of ids that are already stored and fresh.
+    async def fetch(self, *, known_ids: frozenset[str] = frozenset()) -> SourceBatch:
+        # Each vacancy costs a request and a pause: ids with fresh stored details are
+        # only reported as seen.
         found: dict[str, Vacancy] = {}
         skipped = 0
         errors: list[str] = []
+        seen: list[str] = []
 
         try:
             ids = await self._collect_ids(errors)
             for external_id in ids:
+                if external_id in known_ids:
+                    seen.append(external_id)
+                    continue
                 url = vacancy_url(external_id)
                 try:
                     response = await self._http.get(url)
@@ -184,10 +189,17 @@ class HappyMondaySource:
                     found[vacancy.key] = vacancy
         except SourceBlockedError as error:
             return SourceBatch(
-                Source.HAPPY_MONDAY, tuple(found.values()), skipped, (*errors, str(error)), True
+                Source.HAPPY_MONDAY,
+                tuple(found.values()),
+                skipped,
+                (*errors, str(error)),
+                blocked=True,
+                seen_ids=tuple(seen),
             )
 
-        return SourceBatch(Source.HAPPY_MONDAY, tuple(found.values()), skipped, tuple(errors))
+        return SourceBatch(
+            Source.HAPPY_MONDAY, tuple(found.values()), skipped, tuple(errors), seen_ids=tuple(seen)
+        )
 
     async def _collect_ids(self, errors: list[str]) -> list[str]:
         """Ids from all categories, first seen first; a vacancy in two is read once."""

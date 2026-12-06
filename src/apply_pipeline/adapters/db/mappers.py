@@ -11,6 +11,7 @@ from apply_pipeline.adapters.db.tables import (
     JudgeDecisionRow,
     MatchRow,
     MatchStatusChangeRow,
+    SourceRunRow,
     UserRow,
     VacancyRow,
 )
@@ -21,6 +22,7 @@ from apply_pipeline.domain.match import Match, StatusChange
 from apply_pipeline.domain.models import Vacancy, make_vacancy_key
 from apply_pipeline.domain.profile import CandidateProfile
 from apply_pipeline.domain.scoring import MatchScore
+from apply_pipeline.domain.sources import SourceRun
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import Language, User
 
@@ -301,6 +303,8 @@ def row_to_match(row: MatchRow) -> Match:
         score=score,
         profile_version=row.profile_version,
         vacancy_changed_at=row.vacancy_changed_at,
+        # None on a row that was never flushed: the default lives in the database.
+        score_stale=bool(row.score_stale),
     )
 
 
@@ -322,6 +326,7 @@ def apply_match_to_row(
     row.status = match.status.value
     row.profile_version = match.profile_version
     row.vacancy_changed_at = match.vacancy_changed_at
+    row.score_stale = match.score_stale
 
     if match.score is None:
         row.score_value = None
@@ -338,3 +343,38 @@ def apply_match_to_row(
 
     for change in match.history[saved_history_count:]:
         row.history.append(_status_change_to_row(change))
+
+
+RUN_COUNTS: Final[tuple[str, ...]] = (
+    "inserted",
+    "updated",
+    "unchanged",
+    "seen_without_details",
+    "archived",
+    "skipped",
+    "matches_created",
+    "matches_marked_changed",
+)
+
+
+def source_run_to_row(run: SourceRun) -> SourceRunRow:
+    return SourceRunRow(
+        source=run.source.value,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        errors=list(run.errors),
+        blocked=run.blocked,
+        **{count: getattr(run, count) for count in RUN_COUNTS},
+    )
+
+
+def row_to_source_run(row: SourceRunRow) -> SourceRun:
+    source = _parse_enum(Source, row.source, table="source_runs", row_id=row.id, field="source")
+    return SourceRun(
+        source=source,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        errors=tuple(row.errors),
+        blocked=row.blocked,
+        **{count: getattr(row, count) for count in RUN_COUNTS},
+    )

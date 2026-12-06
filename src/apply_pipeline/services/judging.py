@@ -1,5 +1,9 @@
 """Judge a user's new matches and store scores, statuses and paid decisions.
 
+New matches come first; the places left in `limit` go to matches whose score is
+stale because the vacancy changed (they keep a status the user chose, see
+`Match.rescore`). Archived vacancies are not judged.
+
 Every match goes through three phases:
 
 1. read what to judge in one short transaction; a match that fails a quick filter
@@ -40,6 +44,8 @@ class JudgingReport:
     skipped: int = 0
     # Dropped by a quick filter before the judge: no call, no cost.
     prefiltered: int = 0
+    # Stale scores replaced (also counted in judged / filtered_out / prefiltered).
+    rejudged: int = 0
     stopped_early: bool = False
 
 
@@ -66,7 +72,7 @@ class JudgingService:
             raise ValueError("limit must be at least 1")
 
         judged = filtered_out = unavailable = rejected = invalid_output = skipped = 0
-        prefiltered = 0
+        prefiltered = rejudged = 0
         stopped_early = False
 
         # Phase 1: read. Domain objects are plain dataclasses, so they stay usable
@@ -87,10 +93,15 @@ class JudgingService:
                 user_id,
                 status=MatchStatus.NEW,
                 limit=limit,
+                include_archived=False,
+            )
+            places_left = limit - len(new_matches)
+            stale_matches = (
+                await uow.matches.list_stale(user_id, limit=places_left) if places_left else []
             )
 
             work: list[_Work] = []
-            for match in new_matches:
+            for match in [*new_matches, *stale_matches]:
                 vacancy = await uow.vacancies.get(match.vacancy_key)
                 if vacancy is None:
                     # The foreign key makes this impossible; fail loudly if it happens.
@@ -101,7 +112,9 @@ class JudgingService:
                     blocked = MatchScore(
                         value=0, blocked_by=failed_filters, scored_count=0, unknown_count=0
                     )
-                    match.record_score(blocked, profile_version=profile.version, now=self._clock())
+                    if match.score_stale:
+                        rejudged += 1
+                    _apply_score(match, blocked, profile_version=profile.version, now=self._clock())
                     await uow.matches.save(match)
                     prefiltered += 1
                     continue
@@ -133,7 +146,7 @@ class JudgingService:
                     skipped += 1
                     continue
 
-                if verdict.failure is None and current.status is not MatchStatus.NEW:
+                if verdict.failure is None and not _still_due(item.match, current):
                     # Another run judged it meanwhile (D9 adds a per-user lock so this is
                     # rare). Its decision with the same key is already logged, and the
                     # unique index would reject a second success, so nothing is written.
@@ -166,13 +179,15 @@ class JudgingService:
                     break
 
                 if verdict.failure is JudgeFailure.INVALID_OUTPUT:
-                    # Paid and unusable: the match stays `new` for a manual re-judge.
+                    # Paid and unusable: the match stays `new` (or stale) for a manual re-judge.
                     await uow.commit()
                     invalid_output += 1
                     continue
 
                 score = score_match(profile.criteria, verdict.results)
-                current.record_score(score, profile_version=profile.version, now=now)
+                if current.score_stale:
+                    rejudged += 1
+                _apply_score(current, score, profile_version=profile.version, now=now)
                 await uow.matches.save(current)
                 await uow.commit()
 
@@ -189,5 +204,18 @@ class JudgingService:
             invalid_output=invalid_output,
             skipped=skipped,
             prefiltered=prefiltered,
+            rejudged=rejudged,
             stopped_early=stopped_early,
         )
+
+
+def _still_due(planned: Match, current: Match) -> bool:
+    """Whether the match still needs the score it was sent to the judge for."""
+    return current.score_stale if planned.score_stale else current.status is MatchStatus.NEW
+
+
+def _apply_score(match: Match, score: MatchScore, *, profile_version: int, now: datetime) -> None:
+    if match.score_stale:
+        match.rescore(score, profile_version=profile_version, now=now)
+    else:
+        match.record_score(score, profile_version=profile_version, now=now)

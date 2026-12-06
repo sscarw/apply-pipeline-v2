@@ -6,7 +6,13 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from apply_pipeline.adapters.llm.judge_agent import JudgeDeps, build_judge_agent, vacancy_to_prompt
+from apply_pipeline.adapters.llm.judge_agent import (
+    CUT_MARK,
+    JudgeDeps,
+    build_judge_agent,
+    shorten_description,
+    vacancy_to_prompt,
+)
 from apply_pipeline.adapters.llm.prompts import load_rules, render_profile
 from apply_pipeline.adapters.llm.schemas import CriterionAnswer, JudgeOutput
 from apply_pipeline.domain.criteria import CriterionStatus
@@ -37,11 +43,14 @@ def test_prompt_marks_missing_fields(vacancy: Vacancy) -> None:
     assert "Salary: not specified" in prompt
 
 
-def test_prompt_truncates_long_description(vacancy: Vacancy) -> None:
-    prompt = vacancy_to_prompt(replace(vacancy, description="a" * 100 + "TAIL"), max_chars=100)
+def test_prompt_cuts_the_middle_of_a_long_description(vacancy: Vacancy) -> None:
+    description = "HEAD" + "a" * 100 + "MIDDLE" + "b" * 100 + "TAIL"
 
-    assert "a" * 100 in prompt
-    assert "TAIL" not in prompt
+    prompt = vacancy_to_prompt(replace(vacancy, description=description), max_chars=100)
+
+    assert "HEAD" in prompt
+    assert "TAIL" in prompt
+    assert "MIDDLE" not in prompt
 
 
 def _deps(profile: CandidateProfile, language: Language = Language.UK) -> JudgeDeps:
@@ -142,3 +151,18 @@ async def test_invalid_output_costs_at_most_two_calls(
 
     # The first answer plus one retry: never more paid calls than that.
     assert len(calls) == 2
+
+
+def test_short_description_is_kept_whole() -> None:
+    assert shorten_description("Python", max_chars=10) == "Python"
+
+
+def test_long_description_keeps_its_start_and_its_end() -> None:
+    description = "requirements " + "x" * 200 + " salary 2000 USD"
+
+    short = shorten_description(description, max_chars=100)
+
+    assert len(short) <= 100
+    assert short.startswith("requirements")
+    assert short.endswith("2000 USD")
+    assert CUT_MARK in short

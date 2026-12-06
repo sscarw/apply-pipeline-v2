@@ -11,6 +11,11 @@ from apply_pipeline.domain.models import split_vacancy_key
 from apply_pipeline.domain.scoring import MatchScore
 from apply_pipeline.domain.transitions import MatchStatus, can_transition
 
+# Statuses the system gives; every other status after `new` is the user's choice.
+SYSTEM_SORTED_STATUSES = frozenset({MatchStatus.JUDGED, MatchStatus.FILTERED_OUT})
+# Statuses whose score is worth paying for again when the vacancy changes.
+REJUDGE_STATUSES = SYSTEM_SORTED_STATUSES | {MatchStatus.SHORTLISTED}
+
 
 @dataclass(frozen=True, slots=True)
 class StatusChange:
@@ -30,8 +35,10 @@ class Match:
     score: MatchScore | None = None
     profile_version: int | None = None
     # Set when the vacancy text changed after the match was judged: the UI shows a
-    # "vacancy changed" badge, and the score may be out of date until it is re-judged.
+    # "vacancy changed" badge until the user has seen it.
     vacancy_changed_at: datetime | None = None
+    # The score was given for an older text of the vacancy; the judge scores it again.
+    score_stale: bool = False
 
     def __post_init__(self) -> None:
         try:
@@ -47,6 +54,9 @@ class Match:
 
         if self.profile_version is not None and self.profile_version < 1:
             raise InvalidMatchError("Profile version must be at least 1.")
+
+        if self.score_stale and self.score is None:
+            raise InvalidMatchError("Only a scored match can have a stale score.")
 
         changed_at = self.vacancy_changed_at
         if changed_at is not None and (changed_at.tzinfo is None or changed_at.utcoffset() is None):
@@ -105,3 +115,43 @@ class Match:
 
         self.score = score
         self.profile_version = profile_version
+
+    def rescore(
+        self,
+        score: MatchScore,
+        *,
+        profile_version: int,
+        now: datetime,
+    ) -> None:
+        """Replace a stale score after the vacancy changed.
+
+        A match the system sorted (judged or filtered out) moves to whatever the new
+        score says. A status the user chose (shortlisted, applied...) stays: the
+        "vacancy changed" badge and the new score tell them what happened.
+        """
+        if not self.score_stale:
+            raise InvalidMatchError("Only a stale score can be replaced.")
+
+        if profile_version < 1:
+            raise InvalidMatchError("Profile version must be at least 1.")
+
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise InvalidMatchError("now must be timezone-aware.")
+
+        if self.status in SYSTEM_SORTED_STATUSES:
+            new_status = MatchStatus.FILTERED_OUT if score.is_blocked else MatchStatus.JUDGED
+            if new_status is not self.status:
+                # Not a user's move, so it is not checked against ALLOWED_TRANSITIONS.
+                self.history.append(
+                    StatusChange(
+                        from_status=self.status,
+                        to_status=new_status,
+                        changed_at=now,
+                        reason=f"re-judged after the vacancy changed: score {score.value}",
+                    )
+                )
+                self.status = new_status
+
+        self.score = score
+        self.profile_version = profile_version
+        self.score_stale = False

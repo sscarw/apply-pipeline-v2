@@ -1,15 +1,16 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from apply_pipeline.domain.criteria import Criterion, Priority
 from apply_pipeline.domain.match import Match
 from apply_pipeline.domain.models import Vacancy
 from apply_pipeline.domain.profile import CandidateProfile, WorkFormat
-from apply_pipeline.domain.sources import SourceBatch
+from apply_pipeline.domain.scoring import MatchScore
+from apply_pipeline.domain.sources import SourceBatch, SourceRun
 from apply_pipeline.domain.transitions import MatchStatus, Source
 from apply_pipeline.domain.user import User
-from apply_pipeline.services.ingest import IngestService, SourceIngestReport
+from apply_pipeline.services.ingest import IngestService
 
 from .fakes import FakeSource, FakeUnitOfWork, Store
 
@@ -62,7 +63,18 @@ def _store() -> Store:
 
 def _service(store: Store, *batches: SourceBatch) -> tuple[IngestService, list[FakeSource]]:
     sources = [FakeSource(store, batch) for batch in batches]
-    return IngestService(lambda: FakeUnitOfWork(store), sources, clock=lambda: NOW), sources
+    service = IngestService(
+        lambda: FakeUnitOfWork(store),
+        sources,
+        clock=lambda: NOW,
+        archive_after_days=30,
+        details_fresh_days=7,
+    )
+    return service, sources
+
+
+def _run(source: Source, **counts: int) -> SourceRun:
+    return SourceRun(source, started_at=NOW, finished_at=NOW, **counts)  # type: ignore[arg-type]
 
 
 async def test_new_vacancies_become_matches_for_active_users_with_a_profile() -> None:
@@ -72,7 +84,7 @@ async def test_new_vacancies_become_matches_for_active_users_with_a_profile() ->
 
     [report] = await service.run()
 
-    assert report == SourceIngestReport(Source.DJINNI, inserted=2, matches_created=4, skipped=1)
+    assert report == _run(Source.DJINNI, inserted=2, matches_created=4, skipped=1)
     assert report.is_healthy
     assert set(store.matches) == {
         (user_id, key) for user_id in (ANDRII, OLHA) for key in ("djinni:1", "djinni:2")
@@ -90,7 +102,7 @@ async def test_second_run_with_the_same_vacancies_changes_nothing() -> None:
 
     [report] = await service.run()
 
-    assert report == SourceIngestReport(Source.DJINNI, unchanged=1)
+    assert report == _run(Source.DJINNI, unchanged=1)
     assert len(store.matches) == 2
 
 
@@ -103,7 +115,7 @@ async def test_changed_vacancy_marks_only_judged_matches() -> None:
 
     [report] = await service.run()
 
-    assert report == SourceIngestReport(Source.DJINNI, updated=1, matches_marked_changed=1)
+    assert report == _run(Source.DJINNI, updated=1, matches_marked_changed=1)
     assert store.vacancies["djinni:1"].title == "Python"
     assert store.match(ANDRII, "djinni:1").vacancy_changed_at == NOW
     assert store.match(OLHA, "djinni:1").vacancy_changed_at is None
@@ -135,7 +147,7 @@ async def test_empty_batch_is_not_healthy_and_writes_nothing() -> None:
 
     [report] = await service.run()
 
-    assert report == SourceIngestReport(Source.DCZ)
+    assert report == _run(Source.DCZ)
     assert not report.is_healthy
     assert store.vacancies == {}
 
@@ -186,6 +198,109 @@ async def test_without_users_vacancies_are_still_stored() -> None:
 
     [report] = await service.run()
 
-    assert replace(report, inserted=0) == SourceIngestReport(Source.DJINNI)
+    assert replace(report, inserted=0) == _run(Source.DJINNI)
     assert report.inserted == 1
     assert store.matches == {}
+
+
+async def test_changed_vacancy_makes_a_scored_match_stale() -> None:
+    store = _store()
+    store.vacancies["djinni:1"] = _vacancy("1", title="Old title")
+    score = MatchScore(value=80, blocked_by=(), scored_count=1, unknown_count=0)
+    judged = Match(ANDRII, "djinni:1", CREATED_AT)
+    judged.record_score(score, profile_version=1, now=CREATED_AT)
+    store.add_match(judged)
+    service, _sources = _service(store, SourceBatch(Source.DJINNI, (_vacancy("1"),)))
+
+    await service.run()
+
+    assert store.match(ANDRII, "djinni:1").score_stale
+
+
+async def test_every_run_is_logged_in_the_same_transaction() -> None:
+    store = _store()
+    service, _sources = _service(
+        store,
+        SourceBatch(Source.DJINNI, (_vacancy("1"),)),
+        SourceBatch(Source.DOU, (), errors=("feed is broken",)),
+    )
+
+    runs = await service.run()
+
+    assert store.runs == runs
+    assert store.commits == 2
+
+
+async def test_known_ids_are_only_vacancies_read_recently() -> None:
+    store = _store()
+    store.vacancies["happy_monday:fresh"] = _vacancy("fresh", source=Source.HAPPY_MONDAY)
+    store.checked["happy_monday:fresh"] = NOW - timedelta(days=2)
+    store.vacancies["happy_monday:old"] = _vacancy("old", source=Source.HAPPY_MONDAY)
+    store.checked["happy_monday:old"] = NOW - timedelta(days=8)
+    store.vacancies["djinni:other"] = _vacancy("other")
+    store.checked["djinni:other"] = NOW
+    service, sources = _service(store, SourceBatch(Source.HAPPY_MONDAY, (), seen_ids=("fresh",)))
+
+    await service.run()
+
+    assert sources[0].known_ids == [frozenset({"fresh"})]
+
+
+async def test_vacancies_listed_without_details_are_marked_seen() -> None:
+    store = _store()
+    store.vacancies["happy_monday:7"] = _vacancy("7", source=Source.HAPPY_MONDAY)
+    store.last_seen["happy_monday:7"] = NOW - timedelta(days=3)
+    store.archived["happy_monday:7"] = NOW - timedelta(days=1)
+    batch = SourceBatch(Source.HAPPY_MONDAY, (), seen_ids=("7", "not-stored"))
+    service, _sources = _service(store, batch)
+
+    [run] = await service.run()
+
+    assert run == _run(Source.HAPPY_MONDAY, seen_without_details=1)
+    assert run.is_healthy
+    assert store.last_seen["happy_monday:7"] == NOW
+    assert "happy_monday:7" not in store.archived
+
+
+async def test_healthy_run_archives_vacancies_not_seen_for_a_month() -> None:
+    store = _store()
+    for external_id, days in (("gone", 31), ("recent", 29)):
+        store.vacancies[f"djinni:{external_id}"] = _vacancy(external_id)
+        store.last_seen[f"djinni:{external_id}"] = NOW - timedelta(days=days)
+    store.vacancies["dou:gone"] = _vacancy("gone", source=Source.DOU)
+    store.last_seen["dou:gone"] = NOW - timedelta(days=60)
+    service, _sources = _service(store, SourceBatch(Source.DJINNI, (_vacancy("1"),)))
+
+    [run] = await service.run()
+
+    assert run.archived == 1
+    assert set(store.archived) == {"djinni:gone"}
+
+
+async def test_unhealthy_run_archives_nothing() -> None:
+    store = _store()
+    store.vacancies["djinni:gone"] = _vacancy("gone")
+    store.last_seen["djinni:gone"] = NOW - timedelta(days=31)
+    batch = SourceBatch(Source.DJINNI, (_vacancy("1"),), errors=("page 2: HTTP 500",))
+    service, _sources = _service(store, batch)
+
+    [run] = await service.run()
+
+    assert run.archived == 0
+    assert store.archived == {}
+
+
+def test_settings_must_make_sense() -> None:
+    store = Store()
+    for archive_days, fresh_days in ((0, 7), (30, -1)):
+        try:
+            IngestService(
+                lambda: FakeUnitOfWork(store),
+                [],
+                clock=lambda: NOW,
+                archive_after_days=archive_days,
+                details_fresh_days=fresh_days,
+            )
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {archive_days=} {fresh_days=}")

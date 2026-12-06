@@ -186,8 +186,9 @@ async def test_quote_is_checked_against_what_the_model_saw(
     vacancy: Vacancy,
     profile: CandidateProfile,
 ) -> None:
-    # The description is cut at 6000 characters, so a quote from its tail cannot be real.
-    long_vacancy = replace(vacancy, description="Python. " + "x" * 6000 + " crypto exchange")
+    # The middle of a description over 6000 characters is cut, so a quote from it cannot be real.
+    filler = "x" * 5000
+    long_vacancy = replace(vacancy, description=f"Python. {filler} crypto exchange {filler}")
     answers = [{"criterion_id": "no_crypto", "status": "met", "evidence": "crypto exchange"}]
 
     verdict = await _verdict(_responding(answers), long_vacancy, profile)

@@ -8,6 +8,8 @@ from apply_pipeline.adapters.sources.link import LinkReader
 from apply_pipeline.config import Settings
 from apply_pipeline.domain.transitions import Source
 from apply_pipeline.entrypoints.bootstrap import build_container, utc_now
+from apply_pipeline.services.add_vacancy import AddVacancyService
+from apply_pipeline.services.ingest import IngestService
 from apply_pipeline.services.judging import JudgingService
 
 
@@ -29,6 +31,8 @@ async def test_container_is_wired_without_touching_the_network() -> None:
         assert isinstance(container.judging, JudgingService)
         assert container.engine.url.database == "db"
         assert isinstance(container.link_reader, LinkReader)
+        assert isinstance(container.ingest, IngestService)
+        assert isinstance(container.add_vacancy, AddVacancyService)
     finally:
         await container.aclose()
 

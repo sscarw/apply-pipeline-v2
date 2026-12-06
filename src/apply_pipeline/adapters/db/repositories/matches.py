@@ -12,7 +12,7 @@ from apply_pipeline.adapters.db.mappers import (
 )
 from apply_pipeline.adapters.db.tables import MatchRow, VacancyRow
 from apply_pipeline.domain.errors import InvalidMatchError, NotFoundError
-from apply_pipeline.domain.match import Match
+from apply_pipeline.domain.match import REJUDGE_STATUSES, Match
 from apply_pipeline.domain.models import split_vacancy_key
 from apply_pipeline.domain.transitions import MatchStatus
 
@@ -59,6 +59,7 @@ class SqlAlchemyMatchRepository:
             or match.score
             or match.profile_version is not None
             or match.vacancy_changed_at is not None
+            or match.score_stale
         ):
             raise InvalidMatchError("Only a new match without history or score can be added.")
 
@@ -144,6 +145,7 @@ class SqlAlchemyMatchRepository:
         *,
         status: MatchStatus,
         limit: int,
+        include_archived: bool = True,
     ) -> list[Match]:
         statement = (
             select(MatchRow)
@@ -162,10 +164,34 @@ class SqlAlchemyMatchRepository:
             )
         )
 
+        if not include_archived:
+            statement = statement.join(MatchRow.vacancy).where(VacancyRow.archived_at.is_(None))
+
         result = await self._session.execute(statement)
-        rows = result.scalars().all()
+        rows = result.unique().scalars().all()
 
         return [row_to_match(row) for row in rows]
+
+    async def list_stale(self, user_id: UUID, *, limit: int) -> list[Match]:
+        statement = (
+            select(MatchRow)
+            .join(MatchRow.vacancy)
+            .where(
+                MatchRow.user_id == user_id,
+                MatchRow.score_stale.is_(True),
+                VacancyRow.archived_at.is_(None),
+            )
+            .order_by(MatchRow.vacancy_changed_at, MatchRow.id)
+            .limit(limit)
+            .options(
+                joinedload(MatchRow.vacancy),
+                selectinload(MatchRow.history),
+            )
+        )
+
+        result = await self._session.execute(statement)
+
+        return [row_to_match(row) for row in result.unique().scalars().all()]
 
     async def mark_vacancy_changed(self, vacancy_key: str, *, changed_at: datetime) -> int:
         vacancy_id = await self._vacancy_id(vacancy_key)
@@ -185,5 +211,18 @@ class SqlAlchemyMatchRepository:
         )
 
         result = await self._session.execute(statement)
+        marked = int(getattr(result, "rowcount", 0) or 0)
 
-        return int(getattr(result, "rowcount", 0) or 0)
+        # Only a score that is worth paying for again becomes stale.
+        await self._session.execute(
+            update(MatchRow)
+            .where(
+                MatchRow.vacancy_id == vacancy_id,
+                MatchRow.status.in_([status.value for status in REJUDGE_STATUSES]),
+                MatchRow.score_value.is_not(None),
+            )
+            .values(score_stale=True)
+            .execution_options(synchronize_session="fetch")
+        )
+
+        return marked
